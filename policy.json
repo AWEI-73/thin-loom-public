@@ -141,6 +141,15 @@
    "responsible": {
     "zone": "skill"
    }
+  },
+  "stage_violation": {
+   "tier": "block"
+  },
+  "pack_stages_invalid": {
+   "tier": "route",
+   "responsible": {
+    "zone": "skill"
+   }
   }
  },
  "hints": {
@@ -173,6 +182,8 @@
   "close_with_open_drift": "fix the block-level drift on the contract pack, then close.",
   "core_missing": "set CORE_PATH or pass --core PATH to the folder that contains the harness package.",
   "pack_recommended": "optional: add minimumCoreVersion and files to pack.json in the next pack version.",
-  "core_too_old": "optional: use a newer Core, or lower minimumCoreVersion in the next pack version."
+  "core_too_old": "optional: use a newer Core, or lower minimumCoreVersion in the next pack version.",
+  "stage_violation": "a ticket's log moved stages out of order or the reviewer stage was written by a doer; restore the ticket from a copy (the CLI refuses these moves).",
+  "pack_stages_invalid": "fix the stages/roles declaration in pack.json in a new pack version (see PACKS.md)."
  }
 }

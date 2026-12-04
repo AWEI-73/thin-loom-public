@@ -1,0 +1,67 @@
+{
+ "packId": "brief",
+ "version": "1.0.0",
+ "minimumCoreVersion": "0.3.5",
+ "files": [
+  "SKILL.md",
+  "pack.json"
+ ],
+ "roles": {
+  "doer": "collects the data, computes the numbers and writes the brief",
+  "reviewer": "did not do the work: recomputes every key number independently and writes one AGREE/DISAGREE line per number, then closes"
+ },
+ "stages": [
+  {
+   "stage_id": "collect",
+   "role": "doer",
+   "evidence": [
+    "out/data.csv"
+   ]
+  },
+  {
+   "stage_id": "compute",
+   "role": "doer",
+   "evidence": [
+    "out/compute.py"
+   ]
+  },
+  {
+   "stage_id": "interpret",
+   "role": "doer",
+   "evidence": [
+    {
+     "path": "out/brief.md",
+     "shape": {
+      "headings": [
+       "Numbers",
+       "Reading",
+       "Caveats"
+      ],
+      "min_lines": 10
+     }
+    }
+   ]
+  },
+  {
+   "stage_id": "review",
+   "role": "reviewer",
+   "evidence": [
+    {
+     "path": "out/review.md",
+     "shape": {
+      "verdict": {
+       "words": [
+        "AGREE",
+        "DISAGREE"
+       ],
+       "min": 5
+      },
+      "headings": [
+       "Conclusion"
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

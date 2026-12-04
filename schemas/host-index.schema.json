@@ -38,6 +38,12 @@
         },
         "additionalProperties": true
       }
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "additionalProperties": true

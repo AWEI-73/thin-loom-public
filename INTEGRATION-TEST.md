@@ -1,6 +1,26 @@
 # Integration tests
 
-Core `harness` 0.3.8, product v0.8.3, 2026-12-05 (Asia/Taipei). Third-party packs used in optional runs come from an external profile set and are not shipped in this repository. Tests that need them run only when `PROFILES_DIR` points at a folder of packs (`pack.json` in each subfolder); they hash the source tree before and after install and assert it is unchanged.
+Core `harness` 0.3.8, product v0.9.0, 2026-12-05 (Asia/Taipei). Third-party packs used in optional runs come from an external profile set and are not shipped in this repository. Tests that need them run only when `PROFILES_DIR` points at a folder of packs (`pack.json` in each subfolder); they hash the source tree before and after install and assert it is unchanged.
+
+## Run 6 (v0.9.0): stages, shapes, roles, show, on a real two-agent task
+
+A real research brief (market data from a public API) had been done once on 0.8.3 by one agent and reviewed by a second agent (74 of 74 numbers agreed). Friction from both sides: the instructions lived only in the ticket JSON, `status` did not show them, chat repeated them in a different form, evidence was only checked for existence, the reviewer had to type `--by` on every call, and the pack's method was never shown.
+
+0.9.0 replayed the same task on a copy with a staged pack (collect > compute > interpret > review; roles doer/reviewer; shapes on the brief and the review). One operator played both identities through `LOOM_AGENT`:
+
+| Step | Result |
+|---|---|
+| leave collect before the CSVs exist | refused, 3 reasons (one per missing file) |
+| collect -> interpret (skip compute) | refused: stage order |
+| hollow brief (`# brief`) at the interpret gate | refused: min_lines, three missing headings |
+| doer enters review without handing off / hands review to itself | refused: role |
+| handoff to a misspelled reviewer name | written with a warning; repaired by an explicit, logged takeover |
+| reviewer runs `show` | contract, stages, handoff instructions, evidence status with shapes, and the review section of the method; no JSON reading |
+| one-word `review.md` | close refused: shape (lines, verdict lines, conclusion heading) |
+| doer takes the ticket over and closes | refused: role (reviewer != doer) |
+| reviewer closes with the earlier real review | done; `check` PASS |
+
+The review file in the replay is the second agent's earlier review, reused; the replay proves the gates, not a new independent review.
 
 ## Run 5 (v0.8.3): fixes from a first-time reader
 
@@ -41,4 +61,4 @@ Ran from a directory unrelated to the product, using only the commands in README
 
 ## Test suite
 
-`CORE_PATH=<dir with harness> python tests/run_examples.py` (optional `PROFILES_DIR`). Needs the test-only package `jsonschema`. **213 checks** with `PROFILES_DIR`, **199** without; 0 failed.
+`CORE_PATH=<dir with harness> python tests/run_examples.py` (optional `PROFILES_DIR`). Needs the test-only package `jsonschema`. **247 checks** with `PROFILES_DIR`, **233** without; 0 failed.

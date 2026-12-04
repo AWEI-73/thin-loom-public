@@ -8,6 +8,12 @@ description: Install a skill pack, open and continue a ticket, run the drift hoo
 
 This framework does not run workers, sandbox or schedule. A hub ticket only names who is responsible; **your harness** does the work.
 
+## Single source
+For work that passes between agents, the ticket is the only source of instructions. Write what the next agent must do in the handoff note; in chat, only point to the ticket. When a ticket reaches you, run `show W T` first: contract, current stage, handoff instructions, missing evidence, and the method section for your stage.
+
+## Identity
+Set `LOOM_AGENT=<your name>` once per session (or pass `--by`). Without either, `append`/`close` write as the ticket's current agent and the row is marked `by_default`; reviewer stages refuse that. `init W --agent NAME` on an existing workspace adds NAME to the known agents; a `--handoff-to` name never seen before gets a warning (fix a typo with `claim`).
+
 ## Five-command flow
 1. `init W` (once; `--owner`, `--agent` set the person and your default agent name `writer_id`)
 2. `install W PACK` (PACK has `pack.json` with `packId`, `version`). Packs with `domain/` register every Core capability. Packs without `domain/` register as `kind: method` under their packId. A second version registers as `<id>@<version>`.
@@ -23,8 +29,13 @@ This framework does not run workers, sandbox or schedule. A hub ticket only name
 ## Acceptance (optional)
 `open W --capability ID --acceptance [--evidence out/result.md ...]`. Declare the evidence paths at open: at close every declared path must exist in the workspace and you pass nothing. If you declared none, pass `close W T --evidence PATH` (existing file inside the workspace, repeatable). Every path you pass must exist. The paths are recorded on the close log row. Unmarked tickets close as usual.
 
+## Stages, shapes, roles (when the pack declares them)
+- `open` starts at the first stage. Move on with `append W T --stage NEXT --note "<what you did>"`. The stage you leave must have its evidence (and shape); stages cannot be skipped unless marked optional; going back for rework is allowed.
+- Evidence shapes are mechanical (`min_lines`, `headings`, `patterns`, `verdict` lines such as AGREE/DISAGREE). A hollow file fails; whether it is right is the reviewer's call.
+- Roles: whoever wrote a `doer` stage cannot write or close a `reviewer` stage. The doer hands over into review: `append W T --stage review --handoff-to <reviewer> --note "<what to check>"`.
+
 ## Who may write a ticket
-- `--by` defaults to `writer_id` from `host-index.json`. Only `ticket.agent` (and the `owner`) may append.
+- Identity: `--by`, else `LOOM_AGENT`, else the ticket's agent (marked `by_default`). Only `ticket.agent` (and the `owner`) may append.
 - Hand off: `append W T --by <holder> --handoff-to <other> --note "..."`. After that only `<other>` may write.
 - Holder unavailable: `claim W T --by <you>` takes the ticket over. It is logged as `takeover from <holder>`, so it is visible, not silent. On a `zone: owner` ticket only the owner may claim.
 - `zone`: `worker` (opened by `open`), `hub` (routed by the hook, waiting for harness dispatch), `owner` (same drift key returned after two closes; a person takes it).
@@ -44,8 +55,8 @@ This framework does not run workers, sandbox or schedule. A hub ticket only name
 An intended gap can be waived: put the drift key (`type|target`, shown in the ticket) in `W/policy.json` -> `"waive": [...]`.
 
 ## What routes (vs blocks)
-- route: unregistered pack, dangling registration, registered id missing in catalog, module-to-module edge, cycle, high junction, topology change, Core `maintain` finding, Core version out of range, graph gap, root `capability.json` disagreeing with the Core catalog, pack file listed but missing.
-- block: invalid domain, stale refs, bad schema, tampered ticket, wrong writer, Core not found (`core_missing`, only when a `domain/` pack is installed).
+- route: unregistered pack, dangling registration, registered id missing in catalog, module-to-module edge, cycle, high junction, topology change, Core `maintain` finding, Core version out of range, graph gap, root `capability.json` disagreeing with the Core catalog, pack file listed but missing, invalid stages/roles declaration (`pack_stages_invalid`).
+- block: invalid domain, stale refs, bad schema, tampered ticket, wrong writer, stage log out of order or reviewer = doer (`stage_violation`), Core not found (`core_missing`, only when a `domain/` pack is installed).
 - info: recommended pack fields missing, pack needs newer Core.
 
 ## Rules

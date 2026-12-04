@@ -53,3 +53,25 @@ The formats belong to Core. The working reference is `examples/ok/packs/demo/1.0
 ```
 
 `method_ref` (optional) is a path relative to the `domain/` folder. If the file is missing, `check` blocks with `stale_or_dead_ref`. A value containing `:` is treated as a non-file reference and not checked.
+
+## Stages, roles and evidence shapes (optional, in pack.json)
+
+```json
+{
+ "roles": { "doer": "collects, computes, writes the brief", "reviewer": "did not do the work; recomputes and writes one AGREE/DISAGREE line per number" },
+ "stages": [
+  { "stage_id": "collect",   "role": "doer", "evidence": ["out/data.csv"] },
+  { "stage_id": "compute",   "role": "doer", "evidence": ["out/compute.py"] },
+  { "stage_id": "polish",    "role": "doer", "optional": true },
+  { "stage_id": "interpret", "role": "doer", "evidence": [ { "path": "out/brief.md", "shape": { "headings": ["Numbers", "Reading", "Caveats"], "min_lines": 10 } } ] },
+  { "stage_id": "review",    "role": "reviewer", "evidence": [ { "path": "out/review.md", "shape": { "verdict": { "words": ["AGREE", "DISAGREE"], "min": 5 }, "headings": ["Conclusion"] } } ] }
+ ]
+}
+```
+
+- `stage_id` names a stage; the order of the list is the route. `optional: true` lets the ticket skip it.
+- `evidence`: workspace paths (relative to the workspace folder). A plain string only needs to exist; an object may add a `shape`.
+- `shape` keys: `min_lines` (non-empty lines), `headings` (text each Markdown heading must contain), `patterns` (regexes that must match), `verdict` (`words`, default AGREE/DISAGREE; `min` lines containing one; `items`, each needing a verdict line). Nothing else is accepted (`pack_stages_invalid` routes).
+- `role`: free names; `doer` and `reviewer` have one enforced rule: nobody who wrote a `doer` stage may write or close a `reviewer` stage. Other roles are hints.
+- Method sections: `show` prints the section of `SKILL.md` (or `profile.md`, or the first file in `methods`) whose heading contains the stage id, e.g. `## review`.
+- A worked example: `examples/staged_pack/`.

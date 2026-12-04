@@ -2,13 +2,121 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "pack.json (zone-boundary fields only)",
   "type": "object",
-  "required": ["packId", "version"],
-  "x-recommended": ["minimumCoreVersion", "files"],
+  "required": [
+    "packId",
+    "version"
+  ],
+  "x-recommended": [
+    "minimumCoreVersion",
+    "files"
+  ],
   "properties": {
-    "packId": { "type": "string" },
-    "version": { "type": "string" },
-    "minimumCoreVersion": { "type": "string" },
-    "files": { "type": "array", "items": { "type": "string" } }
+    "packId": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "minimumCoreVersion": {
+      "type": "string"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "stage_id"
+        ],
+        "properties": {
+          "stage_id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "path"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "shape": {
+                      "type": "object",
+                      "properties": {
+                        "min_lines": {
+                          "type": "integer"
+                        },
+                        "headings": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "patterns": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "verdict": {
+                          "type": "object",
+                          "properties": {
+                            "words": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "min": {
+                              "type": "integer"
+                            },
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    }
   },
   "additionalProperties": true
 }

@@ -8,12 +8,14 @@ from pathlib import Path
 HELP = """usage: python hook <command> WORKSPACE [options]
   init    WS [--owner NAME] [--agent NAME]        create an empty workspace (host-index.json, packs/, tickets/, hub/)
   install WS PACK_FOLDER                          copy the pack to packs/<id>/<version>/ and register it (Core pack, or method-only pack)
-  open    WS --capability ID [--pack ID] [--version V] [--agent NAME] [--id T] [--acceptance [--evidence PATH ...]]   open a worker ticket
+  open    WS --capability ID [--pack ID] [--version V] [--by NAME] [--agent NAME] [--id T] [--acceptance [--evidence PATH ...]]   open a worker ticket
   check   WS [--close T] [--no-fix] [--no-append] run the drift hook (0 pass, 2 block, 4 routed to hub/, 3 error)
   claim   WS TICKET [--by NAME]                   explicit takeover when the current writer is unavailable (logged); owner-only on zone=owner tickets
   close   WS TICKET [--by NAME] [--note TEXT] [--evidence PATH ...]   close to done (refused while check would block, or required evidence is missing)
-  append  WS TICKET [--by X] [--status S] [--note T] [--handoff-to Y] [--evidence PATH ...]   continue, hand off, or cancel (--status cancelled)
-  status  WS                                      packs, tickets, hub tickets, next step
+  append  WS TICKET [--by X] [--status S] [--stage ID] [--note T] [--handoff-to Y] [--evidence PATH ...]   continue, move stage, hand off, or cancel (--status cancelled)
+  show    WS TICKET                               everything the current holder needs: contract, stage, latest instructions, evidence status, method section
+  status  WS                                      packs, tickets (stage, latest note), hub tickets, next step
+Identity: --by, else env LOOM_AGENT, else the ticket's current agent (append/close) or host-index writer_id (open/claim).
 Options anywhere: --core PATH (folder containing `harness`; or env CORE_PATH), --subprocess.
 Every command prints one JSON object on stdout and a human summary on stderr; errors are {"ok": false, "rc", "error", "fix"}."""
 
@@ -22,7 +24,11 @@ def say(msg): print(msg, file=sys.stderr)
 def init(H, ws, ns):
     hi = ws / "host-index.json"
     if hi.exists():
-        say("already initialised: %s" % hi); print(json.dumps({"ok": True, "created": False})); return 0
+        idx = H.read_json(hi); added = False
+        if ns.agent and ns.agent not in (idx.get("agents") or []) and ns.agent != idx.get("writer_id"):
+            idx.setdefault("agents", []).append(ns.agent); H.write_json(hi, idx); added = True
+        say("already initialised: %s%s" % (hi, ("\nadded agent %s to host-index.json agents" % ns.agent) if added else ""))
+        print(json.dumps({"ok": True, "created": False, "agent_added": ns.agent if added else None})); return 0
     for d in ("packs", "tickets", "hub"): (ws / d).mkdir(parents=True, exist_ok=True)
     H.write_json(hi, {"owner": ns.owner or "owner", "writer_id": ns.agent or "agent", "capabilities": {}})
     H.err("initialised %s\nnext: python hook install %s <pack folder>" % (ws, H.q(ws))); print(json.dumps({"ok": True, "created": True})); return 0
@@ -95,14 +101,30 @@ def open_ticket(H, ws, ns):
         acc = {"required": True}
         if ns.evidence: acc["evidence"] = list(ns.evidence)
         contract["acceptance"] = acc
-    t = {"id": tid, "status": "open", "zone": "worker", "owner": idx.get("owner", "owner"), "agent": ns.agent or idx.get("writer_id", "agent"),
+    opener, _ = H.who(ws, ns); opener = opener or idx.get("owner", "owner")
+    t = {"id": tid, "status": "open", "zone": "worker", "owner": idx.get("owner", "owner"), "agent": ns.agent or opener,
          "contract": contract, "artifacts": [], "log": []}
-    H.add_row(t, t["owner"], "opened against %s %s" % (pid, ver)); H.write_json(ws / "tickets" / (tid + ".json"), t)
-    H.err("opened %s (agent %s) on %s %s %s\nnext: do the work, then: python hook check %s && python hook close %s %s" % (tid, t["agent"], pid, ver, cid, H.q(ws), H.q(ws), tid))
-    print(json.dumps({"ok": True, "id": tid, "agent": t["agent"], "contract": t["contract"]})); return 0
+    stg = H.stage_ctx(ws, t); extra = {}
+    if stg: extra["stage"] = stg[0]["stage_id"]
+    if t["agent"] != opener: extra["handoff_to"] = t["agent"]
+    H.add_row(t, opener, "opened against %s %s" % (pid, ver), **extra); H.write_json(ws / "tickets" / (tid + ".json"), t)
+    W = H.q(ws); L = ["opened %s (agent %s) on %s %s %s" % (tid, t["agent"], pid, ver, cid)]
+    if stg:
+        L.append("stages: %s; now at %s%s" % (" > ".join(x["stage_id"] + ("?" if x.get("optional") else "") for x in stg), stg[0]["stage_id"], (" (role %s)" % stg[0]["role"]) if stg[0].get("role") else ""))
+    L.append("read what this stage needs: python hook show %s %s" % (W, tid))
+    if stg and len(stg) > 1: L.append("next: do %s, then: python hook append %s %s --stage %s --note \"<what you did>\"" % (stg[0]["stage_id"], W, tid, stg[1]["stage_id"]))
+    rv = next((x["stage_id"] for x in stg if x.get("role") == "reviewer"), None)
+    if rv: L.append("review: stage %s must be written and closed by someone who did not write the doer stages; hand it over with: python hook append %s %s --stage %s --handoff-to <reviewer> --note \"<what to check>\"" % (rv, W, tid, rv))
+    if ns.acceptance:
+        L.append("acceptance: closing to done needs %s%s; %s" % (
+            ", ".join(contract["acceptance"].get("evidence") or []) or "existing evidence (--evidence PATH at close)", " in the declared shape" if stg else "",
+            "the reviewer closes it." if rv else "when your part is done, hand it to the reviewer: python hook append %s %s --handoff-to <reviewer> --note \"<what to check>\"; the reviewer closes it." % (W, tid)))
+    elif not stg: L.append("next: do the work, then: python hook check %s && python hook close %s %s" % (W, W, tid))
+    H.err("\n".join(L))
+    print(json.dumps({"ok": True, "id": tid, "agent": t["agent"], "contract": t["contract"], **({"stage": stg[0]["stage_id"]} if stg else {})})); return 0
 
 def claim(H, ws, ns):
-    tid, by = ns.ticket, ns.by or H.identity(ws); tp = H.find_ticket(ws, tid)
+    tid = ns.ticket; by, _ = H.who(ws, ns); tp = H.find_ticket(ws, tid)
     if not tp: return H.fail(3, "no ticket %r. Known: %s\nFix: python hook status %s" % (tid, ", ".join(H.known_ids(ws)) or "(none)", H.q(ws)))
     t = H.read_json(tp)
     if not by: return H.fail(3, "who is claiming?\nFix: pass --by NAME.")
@@ -129,11 +151,16 @@ def status(H, ws, ns):
             try: t = H.read_json(p)
             except ValueError: info[dst].append({"id": p.stem, "status": "UNREADABLE"}); continue
             info[dst].append({"id": t.get("id"), "status": t.get("status"), "zone": t.get("zone"), "agent": t.get("agent"), "drift": (t.get("drift") or {}).get("type"), "target": ((t.get("drift") or {}).get("evidence") or {}).get("target"),
-                              "responsible": t.get("responsible"), "hint": H.cmdsub((t.get("drift") or {}).get("hint") or ""), "acceptance_required": bool(H.acceptance_of(t)) if isinstance(t.get("contract"), dict) else False})
+                              "responsible": t.get("responsible"), "hint": H.cmdsub((t.get("drift") or {}).get("hint") or ""), "acceptance_required": bool(H.acceptance_of(t)) if isinstance(t.get("contract"), dict) else False,
+                              "stage": H.S.current_stage(t, H.stage_ctx(ws, t)) if isinstance(t.get("contract"), dict) else None, "latest_note": latest_note(t)})
     jp = ws / "hub" / H.JOURNAL; info["autofix_rows"] = len(json.loads(jp.read_text("utf-8")).get("log", [])) if jp.exists() else 0
     L = ["workspace %s   owner=%s  default agent (writer_id)=%s" % (ws, info["owner"], info["agent"]), "registered (%d):" % len(info["registered"])]
     L += ["  %-34s %-6s %s" % (r["capability_id"], r["kind"], r["domain"]) for r in info["registered"]] or ["  (none)  -> python hook install %s <pack folder>" % H.q(ws)]
-    L.append("worker tickets (%d):" % len(info["tickets"])); L += ["  %-10s %-12s agent=%s%s" % (t["id"], t["status"], t.get("agent"), "  [acceptance required]" if t.get("acceptance_required") else "") for t in info["tickets"]]
+    L.append("worker tickets (%d):" % len(info["tickets"]))
+    for t in info["tickets"]:
+        L.append("  %-10s %-12s agent=%s%s%s" % (t["id"], t["status"], t.get("agent"), ("  stage=" + t["stage"]) if t.get("stage") else "", "  [acceptance required]" if t.get("acceptance_required") else ""))
+        if t.get("latest_note"): L.append("      latest note: %s" % (t["latest_note"] if len(t["latest_note"]) <= 160 else t["latest_note"][:157] + "..."))
+        if t.get("status") not in ("done", "cancelled"): L.append("      details: python hook show %s %s" % (H.q(ws), t["id"]))
     op = [t for t in info["hub"] if t.get("status") in ("open", "in_progress")]
     L.append("hub tickets: %d open, %d total" % (len(op), len(info["hub"])))
     ready = set()
@@ -155,3 +182,66 @@ def status(H, ws, ns):
             L += ["      to do: %s" % (t.get("hint") or "see ticket"), "      claim: python hook claim %s %s   then fix, then: python hook close %s %s" % (H.q(ws), t["id"], H.q(ws), t["id"])]
     L.append("autofix journal rows: %d" % info["autofix_rows"]); L.append("next: python hook check %s" % H.q(ws))
     H.err("\n".join(L)); print(json.dumps(info, ensure_ascii=False)); return 0
+
+def latest_note(t):
+    for e in reversed(t.get("log") or []):
+        if isinstance(e, dict) and e.get("note") and not str(e.get("by", "")).startswith("hook:"): return e["note"]
+    return None
+
+def show(H, ws, ns):
+    """Everything the current holder needs, without reading JSON."""
+    tid = ns.ticket; tp = H.find_ticket(ws, tid)
+    if not tp: return H.fail(3, "no ticket %r. Known: %s\nFix: python hook status %s" % (tid, ", ".join(H.known_ids(ws)) or "(none)", H.q(ws)))
+    t = H.read_json(tp); S = H.S; W = H.q(ws)
+    meta = S.pack_meta(ws, t) if isinstance(t.get("contract"), dict) else {}; stg = S.stages_of(meta); cur = S.current_stage(t, stg)
+    roles = meta.get("roles") if isinstance(meta.get("roles"), dict) else {}
+    log = t.get("log") or []
+    hand = next((e for e in reversed(log) if e.get("handoff_to") and not str(e.get("by", "")).startswith("hook:")), None)
+    took = next((e for e in reversed(log) if e.get("takeover")), None)
+    info = {"ok": True, "id": t.get("id"), "status": t.get("status"), "zone": t.get("zone"), "owner": t.get("owner"), "agent": t.get("agent"),
+            "contract": t.get("contract"), "drift": t.get("drift"), "stage": cur, "stages": [], "latest_note": latest_note(t),
+            "handoff": {"by": hand.get("by"), "to": hand.get("handoff_to"), "note": hand.get("note")} if hand else None,
+            "takeover": took.get("takeover") if took else None, "evidence": [], "method": None, "roles": roles,
+            "doers": sorted(S.doers(t, stg)) if stg else []}
+    ids = [x["stage_id"] for x in stg]
+    for x in stg:
+        i = ids.index(x["stage_id"])
+        info["stages"].append({"stage_id": x["stage_id"], "role": x.get("role"), "optional": bool(x.get("optional")), "state": "done" if i < ids.index(cur) else "current" if x["stage_id"] == cur else "todo"})
+    need = []
+    for x in stg[: ids.index(cur) + 1] if stg else []:
+        need += [(p, sh, x["stage_id"]) for p, sh in S.ev_items(x)]
+    acc = H.acceptance_of(t) or {}
+    for p in acc.get("evidence") or []:
+        if not any(n[0] == p for n in need): need.append((p, S.shape_of(stg, p), "acceptance"))
+    for p, sh, where in need:
+        ok, why = S.evidence_status(ws, p, sh, H.exists_in)
+        info["evidence"].append({"path": p, "for": where, "ok": ok, "status": why, "shape": sh})
+    mf = S.method_file(ws, t, meta) if meta else None
+    if mf:
+        txt = mf.read_text("utf-8", errors="replace"); sec = S.section(txt, cur) if cur else None
+        info["method"] = {"file": H.rel(ws, mf), "stage_section": sec}
+    L = ["%s  status=%s  zone=%s  holder=%s  owner=%s" % (t.get("id"), t.get("status"), t.get("zone"), t.get("agent"), t.get("owner"))]
+    c = t.get("contract") or {}
+    if c: L.append("contract: %s %s  capability %s%s" % (c.get("packId"), c.get("version"), c.get("capability_id"), "  [acceptance required]" if acc else ""))
+    if t.get("drift"): L.append("drift: %s %s\n  to do: %s" % (t["drift"].get("type"), t["drift"].get("key"), H.cmdsub(t["drift"].get("hint") or "")))
+    if stg:
+        L.append("stages: " + "  ".join(("[x] " if s_["state"] == "done" else "[>] " if s_["state"] == "current" else "[ ] ") + s_["stage_id"] + ("?" if s_["optional"] else "") + ("(" + s_["role"] + ")" if s_["role"] else "") for s_ in info["stages"]))
+        r = S.role_of(stg, cur)
+        if r: L.append("current stage %s, role %s%s" % (cur, r, (": " + str(roles.get(r))) if roles.get(r) else ""))
+        if info["doers"] and any(x.get("role") == "reviewer" for x in stg): L.append("doers so far (cannot review): %s" % ", ".join(info["doers"]))
+    if hand: L.append("handoff instructions (%s -> %s):\n  %s" % (hand.get("by"), hand.get("handoff_to"), hand.get("note") or "(no note)"))
+    if took: L.append("taken over: %s -> %s (logged)" % (took["takeover"].get("from"), took["takeover"].get("to")))
+    if info["latest_note"] and (not hand or info["latest_note"] != hand.get("note")): L.append("latest note: %s" % info["latest_note"])
+    if info["evidence"]:
+        L.append("evidence:")
+        for e in info["evidence"]:
+            L.append("  [%s] %s  (%s) %s%s" % ("ok" if e["ok"] else "--", e["path"], e["for"], e["status"], ("  shape " + json.dumps(e["shape"], ensure_ascii=False)) if e["shape"] and not e["ok"] else ""))
+    if info["method"]:
+        L.append("method: %s" % info["method"]["file"])
+        if info["method"]["stage_section"]: L.append("---- method for stage %s ----\n%s\n----" % (cur, info["method"]["stage_section"]))
+        elif cur: L.append("  (no section titled %r in the method file; read the whole file)" % cur)
+    if t.get("status") not in ("done", "cancelled"):
+        if stg and ids.index(cur) + 1 < len(ids):
+            L.append("next: python hook append %s %s --stage %s --note \"<what you did>\"   (gate: this stage's evidence must pass)" % (W, tid, ids[ids.index(cur) + 1]))
+        else: L.append("next: python hook close %s %s" % (W, tid))
+    H.err("\n".join(L)); print(json.dumps(info, ensure_ascii=True)); return 0

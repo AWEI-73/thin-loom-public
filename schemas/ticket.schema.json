@@ -2,29 +2,76 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ticket.json (zone-boundary fields only)",
   "type": "object",
-  "required": ["id", "status", "zone", "owner", "agent", "log"],
+  "required": [
+    "id",
+    "status",
+    "zone",
+    "owner",
+    "agent",
+    "log"
+  ],
   "anyOf": [
-    { "required": ["contract"] },
-    { "required": ["drift"] }
+    {
+      "required": [
+        "contract"
+      ]
+    },
+    {
+      "required": [
+        "drift"
+      ]
+    }
   ],
   "properties": {
-    "id": { "type": "string" },
-    "status": { "enum": ["open", "in_progress", "done", "cancelled"] },
-    "zone": { "type": "string" },
-    "owner": { "type": "string" },
-    "agent": { "type": "string" },
+    "id": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "open",
+        "in_progress",
+        "done",
+        "cancelled"
+      ]
+    },
+    "zone": {
+      "type": "string"
+    },
+    "owner": {
+      "type": "string"
+    },
+    "agent": {
+      "type": "string"
+    },
     "contract": {
       "type": "object",
-      "required": ["packId", "version", "capability_id"],
+      "required": [
+        "packId",
+        "version",
+        "capability_id"
+      ],
       "properties": {
-        "packId": { "type": "string" },
-        "version": { "type": "string" },
-        "capability_id": { "type": "string" },
+        "packId": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "capability_id": {
+          "type": "string"
+        },
         "acceptance": {
           "type": "object",
           "properties": {
-            "required": { "type": "boolean" },
-            "evidence": { "type": "array", "items": { "type": "string" } }
+            "required": {
+              "type": "boolean"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           },
           "additionalProperties": true
         }
@@ -34,45 +81,111 @@
     "responsible": {
       "type": "object",
       "properties": {
-        "zone": { "type": "string" },
-        "skill": { "type": "string" },
-        "packId": { "type": "string" }
+        "zone": {
+          "type": "string"
+        },
+        "skill": {
+          "type": "string"
+        },
+        "packId": {
+          "type": "string"
+        }
       },
       "additionalProperties": true
     },
     "drift": {
       "type": "object",
-      "required": ["type", "key", "acceptance"],
+      "required": [
+        "type",
+        "key",
+        "acceptance"
+      ],
       "properties": {
-        "type": { "type": "string" },
-        "key": { "type": "string" },
-        "evidence": { "type": "object", "additionalProperties": true },
-        "acceptance": { "type": "string" },
-        "attempts": { "type": "integer" }
+        "type": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "acceptance": {
+          "type": "string"
+        },
+        "attempts": {
+          "type": "integer"
+        }
       },
       "additionalProperties": true
     },
     "head": {
       "type": "object",
-      "properties": { "hash": { "type": "string" }, "n": { "type": "integer" } },
+      "properties": {
+        "hash": {
+          "type": "string"
+        },
+        "n": {
+          "type": "integer"
+        }
+      },
       "additionalProperties": false
     },
     "artifacts": {
       "type": "array",
-      "items": { "type": "object", "properties": { "role": { "type": "string" }, "sha256": { "type": "string" } }, "additionalProperties": true }
+      "items": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
     },
     "log": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["by", "status", "note", "prev", "hash"],
+        "required": [
+          "by",
+          "status",
+          "note",
+          "prev",
+          "hash"
+        ],
         "properties": {
-          "by": { "type": "string" },
-          "status": { "type": "string" },
-          "note": { "type": "string" },
-          "handoff_to": { "type": "string" },
-          "prev": { "type": ["string", "null"] },
-          "hash": { "type": "string" }
+          "by": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "handoff_to": {
+            "type": "string"
+          },
+          "prev": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hash": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "by_default": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       }

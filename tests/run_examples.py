@@ -569,6 +569,111 @@ def main():
         else:
             ok(False, "F7 build_dist.py runs", p.stderr)
 
+        print("[0.9: stages, evidence shapes, soft roles, show]")
+        env9 = {"CORE_PATH": "", "PYTHONPATH": "", "LOOM_AGENT": ""}
+        def H9(*a, agent=None):
+            return hook(*a, env={**env9, "LOOM_AGENT": agent or ""})
+        sp = td / "staged-src"; sp.mkdir()
+        (sp / "pack.json").write_text(json.dumps({"packId": "staged", "version": "1.0.0", "minimumCoreVersion": "0.3.5", "files": ["SKILL.md", "pack.json"],
+            "roles": {"doer": "does the work", "reviewer": "checks it independently"},
+            "stages": [{"stage_id": "gather", "role": "doer", "evidence": ["out/a.txt"]},
+                       {"stage_id": "polish", "role": "doer", "optional": True},
+                       {"stage_id": "write", "role": "doer", "evidence": [{"path": "out/c.md", "shape": {"headings": ["Numbers", "Caveats"], "min_lines": 4}}]},
+                       {"stage_id": "review", "role": "reviewer", "evidence": [{"path": "out/r.md", "shape": {"verdict": {"words": ["AGREE", "DISAGREE"], "min": 3}, "headings": ["Conclusion"]}}]}]}))
+        (sp / "SKILL.md").write_text("# staged\n\n## gather\nCollect raw data into out/a.txt.\n\n## write\nWrite out/c.md.\n\n## review\nRecheck every number; one AGREE/DISAGREE line each.\n")
+        s9 = td / "s9"; H9("init", str(s9), "--owner", "boss", "--agent", "alice"); H9("install", str(s9), str(sp))
+        rc, j, err = H9("open", str(s9), "--capability", "staged", "--by", "alice", "--acceptance", "--evidence", "out/r.md")
+        t9 = lambda: json.loads((s9 / "tickets/t-0001.json").read_text("utf-8"))
+        ok(rc == 0 and j.get("stage") == "gather" and t9()["log"][0]["by"] == "alice" and t9()["log"][0].get("stage") == "gather", "0.9 open --by: row 1 is by the opener (not the owner) and starts at the first stage", err)
+        ok("show" in err and "--stage write" not in err and "--stage polish" in err and "check" not in err.split("acceptance")[-1] and "--stage review --handoff-to" in err, "0.9 open hint: show + next stage + reviewer handoff, no 'check && close' for acceptance tickets", err)
+        rc, j, err = H9("open", str(s9), "--capability", "staged", "--id", "t-x", agent="carol")
+        tx = json.loads((s9 / "tickets/t-x.json").read_text("utf-8"))
+        ok(rc == 0 and tx["log"][0]["by"] == "carol" and tx["agent"] == "carol", "0.9 open uses LOOM_AGENT as the opener and holder", err)
+        rc, j, err = H9("append", str(s9), "t-0001", "--stage", "write", agent="alice")
+        ok(rc == 2 and "out/a.txt" in err and len(j["reasons"]) == 1, "0.9 gate: leaving gather needs its evidence (optional polish may be skipped)", err)
+        rc, j, err = H9("append", str(s9), "t-0001", "--stage", "review", agent="alice")
+        ok(rc == 2 and any("stage order" in r["error"] for r in j["reasons"]), "0.9 order: skipping a non-optional stage is refused", err)
+        (s9 / "out").mkdir(); (s9 / "out/a.txt").write_text("data\n")
+        rc, j, err = H9("append", str(s9), "t-0001", "--stage", "write", "--note", "gathered", agent="alice")
+        ok(rc == 0 and j["stage"] == "write" and t9()["status"] == "in_progress", "0.9 advance: gate passes, optional stage skipped, status in_progress", err)
+        rc, j, err = H9("append", str(s9), "t-0001", "--stage", "gather", "--note", "rework", agent="alice")
+        ok(rc == 0 and j["stage"] == "gather", "0.9 going back to an earlier stage (rework) is allowed", err)
+        H9("append", str(s9), "t-0001", "--stage", "write", agent="alice")
+        (s9 / "out/c.md").write_text("draft\n")
+        rc, j, err = H9("append", str(s9), "t-0001", "--stage", "review", "--handoff-to", "bob", agent="alice")
+        ok(rc == 2 and "shape" in err and "Numbers" in err, "0.9 shape: a hollow c.md fails the write gate (headings, min_lines)", err)
+        (s9 / "out/c.md").write_text("# Numbers\n1\n2\n# Caveats\nnone checked\n")
+        rc, j, err = H9("append", str(s9), "t-0001", "--stage", "review", agent="alice")
+        ok(rc == 2 and "role" in err, "0.9 role: a doer cannot enter the reviewer stage without handing off", err)
+        rc, j, err = H9("append", str(s9), "t-0001", "--stage", "review", "--handoff-to", "alice", agent="alice")
+        ok(rc == 2 and "cannot be the reviewer" in err, "0.9 role: handing the review to a doer is refused", err)
+        rc, j, err = H9("append", str(s9), "t-0001", "--stage", "review", "--handoff-to", "bobb", "--note", "check every number in out/c.md", agent="alice")
+        ok(rc == 0 and j.get("warnings") and "bobb" in err and t9()["agent"] == "bobb", "0.9 unknown --handoff-to: written, with a warning naming the agent", err)
+        rc, j, err = H9("claim", str(s9), "t-0001", agent="bob")
+        ok(rc == 0 and t9()["agent"] == "bob", "0.9 typo recovered by an explicit takeover", err)
+        rc, j, err = H9("show", str(s9), "t-0001", agent="bob")
+        ev = {e["path"]: e for e in j["evidence"]}
+        ok(rc == 0 and j["stage"] == "review" and j["handoff"]["note"] == "check every number in out/c.md" and "Recheck every number" in (j["method"]["stage_section"] or "")
+           and ev["out/r.md"]["ok"] is False and ev["out/c.md"]["ok"] is True and j["doers"] == ["alice"], "0.9 show: stage, handoff instructions, evidence status and the stage's method section, without reading JSON", err)
+        ok("handoff instructions" in err and "---- method for stage review" in err and "[--] out/r.md" in err, "0.9 show: human text has the same content", err)
+        rc, j, err = H9("status", str(s9))
+        st9 = {x["id"]: x for x in j["tickets"]}
+        ok(st9["t-0001"]["latest_note"] == "check every number in out/c.md" and st9["t-0001"]["stage"] == "review" and "latest note:" in err, "0.9 status shows stage and latest note", err)
+        (s9 / "out/r.md").write_text("AGREE\n")
+        rc, j, err = H9("close", str(s9), "t-0001", agent="bob")
+        ok(rc == 2 and "verdict" in err and "Conclusion" in err and t9()["status"] != "done", "0.9 hollow review (one word) is refused when a shape is declared", err)
+        rc, j, err = H9("close", str(s9), "t-0001")
+        ok(rc == 2 and "explicit identity" in err, "0.9 reviewer stage: an assumed identity (no --by, no LOOM_AGENT) is refused", err)
+        rc, j, err = H9("claim", str(s9), "t-0001", agent="alice")
+        (s9 / "out/r.md").write_text("# Review\nn1 AGREE\nn2 AGREE\nn3 DISAGREE 5 vs 6\n# Conclusion\nok\n")
+        rc, j, err = H9("close", str(s9), "t-0001", agent="alice")
+        ok(rc == 2 and "role" in err and t9()["status"] != "done", "0.9 reviewer == doer: a doer who takes the ticket over still cannot close the review", err)
+        H9("claim", str(s9), "t-0001", agent="bob")
+        rc, j, err = H9("close", str(s9), "t-0001", agent="bob")
+        ok(rc == 0 and t9()["status"] == "done" and t9()["log"][-1]["evidence"] == ["out/r.md"], "0.9 a real review closes; evidence recorded", err)
+        ok(H9("check", str(s9))[0] == 0, "0.9 check clean after the staged flow")
+        try:
+            jsonschema.validate(t9(), json.loads((ROOT / "schemas/ticket.schema.json").read_text("utf-8"))); ok(True, "0.9 staged ticket validates against the ticket schema")
+        except jsonschema.ValidationError as x: ok(False, "0.9 staged ticket validates against the ticket schema", str(x))
+        # --by default = ticket agent (marked), and LOOM_AGENT
+        rc, j, err = H9("append", str(s9), "t-x", "--note", "no identity given")
+        ok(rc == 0 and json.loads((s9 / "tickets/t-x.json").read_text())["log"][-1].get("by_default") is True and "LOOM_AGENT" in err, "0.9 no --by/LOOM_AGENT: written as the ticket's agent, marked by_default, with a note", err)
+        rc, j, err = H9("append", str(s9), "t-x", "--note", "x", agent="mallory")
+        ok(rc == 2, "0.9 LOOM_AGENT identity is checked against the writer", err)
+        rc, j, err = H9("init", str(s9), "--agent", "dave")
+        ok(rc == 0 and "dave" in json.loads((s9 / "host-index.json").read_text())["agents"], "0.9 init --agent on an existing workspace adds to the agents list", err)
+        rc, j, err = H9("append", str(s9), "t-x", "--handoff-to", "dave", agent="carol")
+        ok(rc == 0 and not j.get("warnings"), "0.9 handoff to a listed agent: no warning", err)
+        # tampered logs: stage skip / reviewer==doer written by hand
+        import hashlib as _hl
+        def rechain(t):
+            prev = None
+            for e in t["log"]:
+                e["prev"] = prev; e.pop("hash", None); e["hash"] = _hl.sha256(json.dumps({k: v for k, v in e.items() if k != "hash"}, sort_keys=True).encode()).hexdigest(); prev = e["hash"]
+            t["head"] = {"hash": prev, "n": len(t["log"])}; return t
+        for name, edit in (("skip", lambda t: [e.update(stage="review") for e in t["log"] if e.get("stage") == "write"]),
+                           ("doer-review", lambda t: t["log"][-1].update(by="alice"))):
+            w9 = td / ("s9-" + name); shutil.copytree(s9, w9)
+            f9 = w9 / "tickets/t-0001.json"; t = json.loads(f9.read_text()); edit(t)
+            if name == "doer-review": t["agent"] = "alice"; t["log"][-2]["handoff_to"] = "alice" if t["log"][-2].get("handoff_to") else t["log"][-2].get("handoff_to")
+            f9.write_text(json.dumps(rechain(t)))
+            rc, j, err = H9("check", str(w9), "--no-append")
+            ok(rc == 2 and "stage_violation" in [d["type"] for d in j["drift"]], "0.9 check: hand-written stage log (%s) is a stage_violation block" % name, err)
+        # bad declarations and --stage without stages
+        bp = td / "badstages"; shutil.copytree(sp, bp); m = json.loads((bp / "pack.json").read_text()); m["packId"] = "badstages"
+        m["stages"].append({"stage_id": "gather", "evidence": [{"path": "x", "shape": {"wordcount": 3}}]}); (bp / "pack.json").write_text(json.dumps(m))
+        bw = td / "s9-bad"; H9("init", str(bw), "--agent", "alice"); H9("install", str(bw), str(bp))
+        rc, j, err = H9("check", str(bw), "--no-append")
+        ok(rc == 4 and {"pack_stages_invalid"} <= {d["type"] for d in j["drift"]} and "duplicate" in err and "wordcount" in err, "0.9 bad stages declaration routes pack_stages_invalid (duplicate id, unknown shape key)", err)
+        rc, j, err = H9("append", str(mo), "t-m2" if False else "t-m", "--stage", "x", "--by", "agent-a")
+        ok(rc in (2, 3) and j and j["ok"] is False, "0.9 --stage on a ticket whose pack has no stages: error JSON", err)
+
+        docs9 = {n: (ROOT / n).read_text("utf-8") for n in ("README.md", "SKILL.md", "PROTOCOL.md", "PACKS.md")}
+        ok(all("LOOM_AGENT" in docs9[n] for n in ("README.md", "SKILL.md", "PROTOCOL.md")) and all("show" in docs9[n] for n in docs9), "0.9 docs: LOOM_AGENT identity and show documented")
+        ok("Single-source rule" in docs9["README.md"] and "Single source" in docs9["SKILL.md"] and "單一正本" in docs9["PROTOCOL.md"], "0.9 docs: ticket = single source, chat only points to it")
+        ok("Source system (Core + host)" in docs9["README.md"] and "來源系統（Core＋host）" in docs9["PROTOCOL.md"], "0.9 docs: working-mode matrix vs the source system")
+        ok(all(k in docs9["PACKS.md"] for k in ("stage_id", "optional", "min_lines", "headings", "patterns", "verdict")), "0.9 PACKS.md documents stages and every shape key")
+        ok((EX / "staged_pack/pack.json").exists() and hook("check", str(s9))[0] == 0, "0.9 staged example pack ships")
         print("[naming]")
         name = PRODUCT["NAME"]
         leaks = [str(p.relative_to(ROOT)) for p in ROOT.rglob("*")
