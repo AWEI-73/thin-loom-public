@@ -32,6 +32,11 @@ Set `LOOM_AGENT=<your name>` once per session (or pass `--by`). Without either, 
 ## Stages, shapes, roles (when the pack declares them)
 - `open` starts at the first stage. Move on with `append W T --stage NEXT --note "<what you did>"`. The stage you leave must have its evidence (and shape); stages cannot be skipped unless marked optional; going back for rework is allowed.
 - Evidence shapes are mechanical (`min_lines`, `headings`, `patterns`, `verdict` lines such as AGREE/DISAGREE). A hollow file fails; whether it is right is the reviewer's call.
+- Generic packs name evidence by kind; bind each kind to this task's path at open (`--bind data=out/raw-x`) or on any `append` (`--bind kind=path`). `show` lists kinds and paths.
+- Folder evidence: shape `{"folder": {"min_files": N}}` = a folder with at least N files (default 1, recursive, dot-files ignored).
+- Verdict keys: with `verdict.keys` / `keys_from` every key needs a `key: AGREE|DISAGREE` line (form, not truth).
+- Review spec: when handing into review add `--spec FILE|JSON` (`out_dir`, `sample`, `defs`, `extra_files`; "none" if not applicable). The reviewer reads it in `show`; missing keys only print a hint.
+- Handing to a new name registers it in `agents`; a near-miss of a known name warns (typo).
 - Roles: whoever wrote a `doer` stage cannot write or close a `reviewer` stage. The doer hands over into review: `append W T --stage review --handoff-to <reviewer> --note "<what to check>"`.
 
 ## Who may write a ticket

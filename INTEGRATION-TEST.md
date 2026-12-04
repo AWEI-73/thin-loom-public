@@ -1,6 +1,10 @@
 # Integration tests
 
-Core `harness` 0.3.8, product v0.9.0, 2026-12-05 (Asia/Taipei). Third-party packs used in optional runs come from an external profile set and are not shipped in this repository. Tests that need them run only when `PROFILES_DIR` points at a folder of packs (`pack.json` in each subfolder); they hash the source tree before and after install and assert it is unchanged.
+Core `harness` 0.3.8, product v0.9.1, 2026-12-05 (Asia/Taipei). Third-party packs used in optional runs come from an external profile set and are not shipped in this repository. Tests that need them run only when `PROFILES_DIR` points at a folder of packs (`pack.json` in each subfolder); they hash the source tree before and after install and assert it is unchanged.
+
+## Run 7 (v0.9.1): generic pack, review spec, from the all-in-one zip
+
+The example pack `examples/research_brief/` was installed unchanged and a task it had never seen was run on it (collect > compute > interpret > review). The task's paths were bound at open (`--bind data=out/raw-fx --bind brief=out/fx-report.md`); the pack folder was byte-identical afterwards. Hand-over into review carried a review spec (`--spec`: `out_dir`, `sample`, `defs`, `extra_files`); the reviewer's `show` printed it, listed the extra file as missing evidence, and `close` was refused until it existed. The review file was gated by `key: AGREE|DISAGREE` lines for every top-level key of the metrics file. Two identities were played by one operator and the data was a tiny synthetic smoke file; this shows the gates work, not that a reviewer finds real errors. Earlier real runs (a two-agent research task, reviewed from the ticket alone) drove the changes: pack-specific evidence names, a folder-evidence trick, guesswork about the reviewer's output folder, sample, rounding and population, and a false unknown-agent warning.
 
 ## Run 6 (v0.9.0): stages, shapes, roles, show, on a real two-agent task
 
@@ -61,4 +65,4 @@ Ran from a directory unrelated to the product, using only the commands in README
 
 ## Test suite
 
-`CORE_PATH=<dir with harness> python tests/run_examples.py` (optional `PROFILES_DIR`). Needs the test-only package `jsonschema`. **247 checks** with `PROFILES_DIR`, **233** without; 0 failed.
+`CORE_PATH=<dir with harness> python tests/run_examples.py` (optional `PROFILES_DIR`). Needs the test-only package `jsonschema`. **301 checks** with `PROFILES_DIR`, **287** without; 0 failed.

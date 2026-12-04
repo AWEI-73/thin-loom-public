@@ -2,7 +2,7 @@
 """Drift hook: stdlib only, one-shot, no daemon, never dispatches workers.
 Core is imported in-process when possible; a subprocess is the fallback.
   check  WS [--close TICKET] [--no-append] [--no-fix] [--core PATH] [--subprocess]
-  append WS TICKET [--by X] [--status S] [--note TEXT] [--handoff-to Y] [--evidence PATH]
+  append WS TICKET [--by X] [--status S] [--stage ID] [--note TEXT] [--handoff-to Y] [--bind KIND=PATH] [--spec FILE|JSON] [--evidence PATH]
 helpers (hook/workspace.py): init | install | open | claim | close | status | show (stages: hook/stages.py)   (run with no args for usage)
 exit: 0 pass | 2 block / refused | 3 usage or tool error | 4 routed to hub/.
 stdout = one JSON object (errors: {"ok": false, "rc", "error", "fix"}), stderr = human-readable summary. Core: installed `harness`, or CORE_PATH / --core."""
@@ -506,7 +506,7 @@ def acceptance_check(ws, t, offered):
     miss_d = [x for x in declared if not exists_in(ws, x)]
     miss_o = [x for x in offered if not exists_in(ws, x)]
     stg = stage_ctx(ws, t)
-    staged = {sp.replace("\\", "/").lstrip("/") for st_ in stg for sp, _ in S.ev_items(st_)}
+    staged = {S.norm(sp) for st_ in stg for sp, _, _ in S.ev_items(st_) if sp}
     for x in declared + offered:
         sh = S.shape_of(stg, x) if x not in staged else None  # stage evidence is reported by the stage gate
         if sh and exists_in(ws, x):
@@ -516,7 +516,7 @@ def acceptance_check(ws, t, offered):
     if miss_o: probs.append(("--evidence path(s) not found inside the workspace: %s" % miss_o, "pass paths of files that exist under the workspace folder"))
     have = [x for x in declared + arts + offered if exists_in(ws, x)]
     uniq = list(dict.fromkeys(have))
-    if not declared and not uniq and not miss_o: probs.append(("this ticket requires acceptance evidence and none was given", "python hook close WORKSPACE TICKET --evidence PATH   (PATH = an existing file in the workspace; or add artifacts[].path)"))
+    if not declared and not uniq and not miss_o and not staged: probs.append(("this ticket requires acceptance evidence and none was given", "python hook close WORKSPACE TICKET --evidence PATH   (PATH = an existing file in the workspace; or add artifacts[].path)"))
     return probs, uniq
 
 def close_problems(ws, t, tid, offered):
@@ -529,6 +529,8 @@ def close_problems(ws, t, tid, offered):
         probs.append(("block-tier drift %s on %s%s" % (d["type"], d["target"], (": " + d["detail"]) if d.get("detail") else ""), fix))
     ap, _ = acceptance_check(ws, t, offered); probs += ap
     probs += S.close_stage_problems(ws, t, stage_ctx(ws, t), exists_in)
+    for p, what in S.spec_files(S.latest_spec(t)):
+        if not exists_in(ws, p): probs.append(("review spec: the reviewer must write %s%s, and it is missing" % (p, (" (" + what + ")") if what else ""), "write %s (python hook show WORKSPACE TICKET lists the review spec)" % p))
     return probs
 
 def find_ticket(ws, tid):
@@ -565,9 +567,30 @@ def known_agents(ws):
             for e in t.get("log") or []: seen |= {e.get("by"), e.get("handoff_to")}
     return {a for a in seen if isinstance(a, str) and a and not a.startswith("hook:")}
 
+def lev(a, b):
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1): cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+def near_agents(name, known):
+    """Known agent names within a small edit distance of `name` (a likely typo): distance 1, or 2 for names of 8+ characters."""
+    lim = 2 if len(name) >= 8 else 1
+    return sorted(a for a in known if a != name and len(name) >= 4 and lev(a.lower(), name.lower()) <= lim)
+
+def register_agent(ws, name):
+    """First handoff to a new name: add it to host-index agents. -> (newly_registered, near_known_names)"""
+    hp = ws / "host-index.json"; idx = read_json(hp)
+    if name in ({idx.get("owner"), idx.get("writer_id")} | set(idx.get("agents") or [])): return False, []
+    near = [] if name in known_agents(ws) else near_agents(name, known_agents(ws))
+    idx.setdefault("agents", []).append(name); write_json(hp, idx)
+    return True, near
+
 def stage_ctx(ws, t):
     if t.get("drift") or not isinstance(t.get("contract"), dict): return []
-    return S.stages_of(S.pack_meta(ws, t))
+    return S.stages_of(S.pack_meta(ws, t), t)
 
 # ---- commands ----
 def human(ws, D, pol, fixed, waived, hubs, rc, closed=None):
@@ -645,7 +668,16 @@ def append(ws, ns):
         return fail(2, "refused: %r is not the writer of %s (the current writer is %r).\nFix: 1) ask %r to hand it off: python hook append %s %s --by %s --handoff-to %s --note \"handing over\"; 2) if %r is unavailable, take it over (logged as a takeover): %s" % (by, tid, cur, cur, q(ws), tid, cur, by, cur, take))
     lp = log_problem(t)
     if lp and status != "done": return fail(2, "refused: the log of %s is tampered (%s).\nFix: restore the ticket from a copy; never edit log rows or top-level status by hand." % (tid, lp))
-    stg = stage_ctx(ws, t); target = getattr(ns, "stage", None); to = ns.handoff_to
+    target = getattr(ns, "stage", None); to = ns.handoff_to
+    pend, berr = S.parse_binds(getattr(ns, "bind", None), S.stages_of(S.pack_meta(ws, t))) if getattr(ns, "bind", None) else ({}, [])
+    if getattr(ns, "bind", None) and not berr and not S.stages_of(S.pack_meta(ws, t)): berr = ["%s has no stages/evidence kinds (its pack declares none)" % tid]
+    if berr: return fail(3, "bad --bind: %s.\nFix: use --bind kind=path with a kind the pack declares (python hook show %s %s lists them)." % ("; ".join(berr), q(ws), tid))
+    spec = None
+    if getattr(ns, "spec", None):
+        spec, serr = S.parse_spec(ns.spec, Path.cwd())
+        if serr: return fail(3, "bad --spec: %s.\nFix: pass a JSON object (text or file) with keys %s; use \"none\" for a key that does not apply." % ("; ".join(serr), ", ".join(S.REVIEW_KEYS)))
+    if pend: t["_pending_bind"] = pend
+    stg = stage_ctx(ws, t)
     if target and not stg: return fail(3, "%s has no stages (its pack declares none).\nFix: drop --stage, or use a pack version whose pack.json declares stages (see PACKS.md)." % tid)
     probs = []
     if target: probs += S.move_problems(ws, t, stg, target, exists_in)
@@ -656,14 +688,24 @@ def append(ws, ns):
         probs += close_problems(ws, t, tid, ns.evidence)
         if probs: return refuse_all(tid, ws, "cannot close %s to done" % tid, probs)
         if acceptance_of(t): recorded = acceptance_check(ws, t, ns.evidence)[1]
-    warn = []
-    if to and to not in known_agents(ws):
-        warn.append("%r has never appeared in this workspace (check the spelling; add it with: python hook init %s --agent %s)" % (to, q(ws), to))
+    warn, hints = [], []
+    t.pop("_pending_bind", None)
     if status == "open" and target: status = "in_progress"
     t["status"] = status
     extra = {}
     if target: extra["stage"] = target
     if to: extra["handoff_to"] = to
+    if pend: extra["bind"] = pend
+    if spec: extra["spec"] = spec
+    newly = False
+    if to:
+        newly, near = register_agent(ws, to)
+        if newly: extra["agent_registered"] = to
+        if near: warn.append("%r is new here and looks like %s; if that was a typo, the ticket is now held by a name nobody uses: ask %r to hand it back, or take it over: python hook claim %s %s --by <right name>" % (to, " / ".join(repr(x) for x in near), to, q(ws), tid))
+    rv_now = [x for x in stg if x.get("role") == "reviewer"]
+    if to and rv_now and S.role_of(stg, target or S.current_stage(t, stg)) == "reviewer":
+        miss = S.spec_missing(spec or S.latest_spec(t))
+        if miss: hints.append("review spec incomplete (missing or empty: %s). The reviewer then has to guess these; hand it over with the spec: python hook append %s %s --stage <review stage> --handoff-to %s --spec FILE|JSON (keys: %s; write \"none\" for one that does not apply). If it is already handed over, the reviewer hands it back first (append --stage <earlier stage> --handoff-to <you>)." % (", ".join(miss), q(ws), tid, to, ", ".join(S.REVIEW_KEYS)))
     if not explicit: extra["by_default"] = True
     if recorded is not None: extra["evidence"] = recorded
     add_row(t, by, note, **extra)
@@ -672,21 +714,25 @@ def append(ws, ns):
     if stg: out["stage"] = S.current_stage(t, stg)
     if recorded is not None: out["evidence"] = recorded
     if warn: out["warnings"] = warn
+    if hints: out["hints"] = hints
+    if newly: out["agent_registered"] = to
     write_json(tp, t); print(json.dumps(out))
     msg = "%s -> %s%s (agent %s)" % (tid, status, (" at stage " + out["stage"]) if stg else "", t["agent"])
     if not explicit: msg += "\nnote: written as %r (no --by and no LOOM_AGENT; assumed the ticket's agent). Set LOOM_AGENT=<you> so the writer check means something." % by
     for w in warn: msg += "\nwarning: " + w
+    for x in hints: msg += "\nhint: " + x
+    if newly: msg += "\nregistered agent %r in host-index.json (logged on this row)" % to
     if to: msg += "\nnext for %s: python hook show %s %s" % (to, q(ws), tid)
     err(msg); return 0
 
 SPEC = {  # command: (positionals, [(flag, kind)])  kind: bool | multi | value
     "init": (["ws"], [("--owner", "v"), ("--agent", "v")]),
     "install": (["ws", "pack"], []),
-    "open": (["ws"], [("--by", "v"), ("--capability", "v"), ("--pack", "v"), ("--version", "v"), ("--agent", "v"), ("--id", "v"), ("--acceptance", "bool"), ("--evidence", "multi")]),
+    "open": (["ws"], [("--by", "v"), ("--capability", "v"), ("--pack", "v"), ("--version", "v"), ("--agent", "v"), ("--id", "v"), ("--acceptance", "bool"), ("--evidence", "multi"), ("--bind", "multi")]),
     "check": (["ws"], [("--close", "v"), ("--no-fix", "bool"), ("--no-append", "bool")]),
     "claim": (["ws", "ticket"], [("--by", "v")]),
     "close": (["ws", "ticket"], [("--by", "v"), ("--note", "v"), ("--evidence", "multi")]),
-    "append": (["ws", "ticket"], [("--by", "v"), ("--status", "v"), ("--note", "v"), ("--handoff-to", "v"), ("--stage", "v"), ("--evidence", "multi")]),
+    "append": (["ws", "ticket"], [("--by", "v"), ("--status", "v"), ("--note", "v"), ("--handoff-to", "v"), ("--stage", "v"), ("--evidence", "multi"), ("--bind", "multi"), ("--spec", "v")]),
     "status": (["ws"], []),
     "show": (["ws", "ticket"], []),
 }

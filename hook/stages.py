@@ -4,11 +4,17 @@
   "roles":  {"doer": "hint text", "reviewer": "hint text"}
 Enforced: stage order (no skipping a non-optional stage), the leaving stage's evidence (exists + shape) at each gate,
 and reviewer != any agent who wrote a doer stage. Everything else (how a stage is done, role hints) is shown, not enforced.
-Shape keys (all optional, mechanical): min_lines, headings, patterns, verdict {words, min, items}."""
+Evidence entries: a path string; {"path", "shape"}; or a KIND {"kind": "brief", "path": "out/brief.md" (default), "shape": {...}}.
+A kind is a role the pack declares (data folder, script, metrics, brief, review...); the ticket binds it to the task's own path
+(`open --bind kind=path`, later `append --bind kind=path`), else the pack's default path is used. A pack therefore needs no edit per task.
+Shape keys (all optional, mechanical): min_lines, headings, patterns, folder {min_files}, verdict {words, min, items, keys, keys_from}.
+A ticket may also carry a review spec (REVIEW_KEYS) on a handoff row; `show` prints it and the reviewer's extra files are required at close."""
 import json, re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-SHAPE_KEYS = {"min_lines", "headings", "patterns", "verdict"}
+SHAPE_KEYS = {"min_lines", "headings", "patterns", "folder", "verdict"}
+VERDICT_KEYS = {"words", "min", "items", "keys", "keys_from"}
+REVIEW_KEYS = ("out_dir", "sample", "defs", "extra_files")
 ROLE_DOER, ROLE_REVIEWER = "doer", "reviewer"
 
 def pack_dir(ws, t):
@@ -19,23 +25,109 @@ def pack_meta(ws, t):
     try: return json.loads((pack_dir(ws, t) / "pack.json").read_bytes().decode("utf-8-sig"))
     except (OSError, ValueError): return {}
 
-def stages_of(meta):
+def bindings(t):
+    """{kind: path} for a ticket: every `bind` on a log row, in order (later wins), plus a not-yet-written one in t['_pending_bind']."""
+    out = {}
+    for e in (t.get("log") or []) if isinstance(t, dict) else []:
+        if isinstance(e.get("bind"), dict): out.update({k: v for k, v in e["bind"].items() if isinstance(k, str) and isinstance(v, str)})
+    if isinstance(t, dict) and isinstance(t.get("_pending_bind"), dict): out.update(t["_pending_bind"])
+    return out
+
+def kinds_of(stages):
+    """{kind: default path or None} over all stages."""
+    out = {}
+    for s in stages:
+        for e in s.get("evidence") or []:
+            if isinstance(e, dict) and isinstance(e.get("kind"), str): out[e["kind"]] = e.get("path") if isinstance(e.get("path"), str) else None
+    return out
+
+def stages_of(meta, t=None):
+    """The pack's stages; with a ticket, each evidence KIND is resolved to the path the ticket bound (else the pack's default)."""
     s = meta.get("stages") if isinstance(meta, dict) else None
-    return [x for x in s if isinstance(x, dict) and isinstance(x.get("stage_id"), str)] if isinstance(s, list) else []
+    st = [x for x in s if isinstance(x, dict) and isinstance(x.get("stage_id"), str)] if isinstance(s, list) else []
+    if t is None: return st
+    bind = bindings(t); kinds = kinds_of(st); res = []
+    for x in st:
+        ev = []
+        for e in x.get("evidence") or []:
+            if isinstance(e, dict) and isinstance(e.get("kind"), str):
+                e = dict(e); e["path"] = bind.get(e["kind"]) or e.get("path") if isinstance(bind.get(e["kind"]) or e.get("path"), str) else None
+                sh = e.get("shape")
+                if isinstance(sh, dict) and isinstance(sh.get("verdict"), dict) and sh["verdict"].get("keys_from") in kinds:
+                    kf = sh["verdict"]["keys_from"]; sh = {**sh, "verdict": {**sh["verdict"], "keys_from": bind.get(kf) or kinds[kf]}}; e["shape"] = sh
+            ev.append(e)
+        res.append({**x, "evidence": ev})
+    return res
 
 def ev_items(stage):
-    """-> [(path, shape or None)]"""
+    """-> [(path or None (an unbound kind), shape or None, kind or None)]"""
     out = []
     for e in stage.get("evidence") or []:
-        if isinstance(e, str): out.append((e, None))
-        elif isinstance(e, dict) and isinstance(e.get("path"), str): out.append((e["path"], e.get("shape") if isinstance(e.get("shape"), dict) else None))
+        if isinstance(e, str): out.append((e, None, None))
+        elif isinstance(e, dict) and (isinstance(e.get("path"), str) or isinstance(e.get("kind"), str)):
+            out.append((e["path"] if isinstance(e.get("path"), str) else None, e.get("shape") if isinstance(e.get("shape"), dict) else None, e.get("kind")))
     return out
+
+def norm(p): return str(p).replace("\\", "/").lstrip("/")
 
 def shape_of(stages, path):
     for s in stages:
-        for p, sh in ev_items(s):
-            if p.replace("\\", "/").lstrip("/") == path.replace("\\", "/").lstrip("/") and sh: return sh
+        for p, sh, _ in ev_items(s):
+            if p is not None and norm(p) == norm(path) and sh: return sh
     return None
+
+def safe_rel(p):
+    """A workspace-relative path with no drive, no leading slash and no '..'."""
+    q = PurePosixPath(norm(p))
+    return bool(str(p).strip()) and not str(p).startswith(("/", "\\")) and ":" not in str(p).split("/")[0] and ".." not in q.parts
+
+def parse_binds(items, stages):
+    """['kind=path', ...] -> ({kind: path}, [errors])"""
+    kinds = kinds_of(stages); out, errs = {}, []
+    for it in items or []:
+        k, eq, v = str(it).partition("=")
+        if not eq or not k or not v: errs.append("%r is not kind=path" % it); continue
+        if k not in kinds: errs.append("this pack declares no evidence kind %r (kinds: %s)" % (k, ", ".join(sorted(kinds)) or "none"))
+        elif not safe_rel(v): errs.append("%r: the path must be relative to the workspace and contain no '..'" % it)
+        else: out[k] = norm(v)
+    return out, errs
+
+def parse_spec(raw, ws_dir=None):
+    """--spec JSON text or a JSON file -> (spec dict, [errors]). Only REVIEW_KEYS are kept; unknown keys are an error."""
+    try:
+        txt = raw if raw.lstrip().startswith("{") else None
+        if txt is None:
+            for c in (Path(raw), (ws_dir / raw) if ws_dir else None):
+                if c is not None and c.is_file(): txt = c.read_bytes().decode("utf-8-sig"); break
+        if txt is None: return None, ["--spec %r is neither JSON text nor an existing file" % raw]
+        spec = json.loads(txt)
+    except ValueError as x: return None, ["--spec is not valid JSON (%s)" % x]
+    if not isinstance(spec, dict): return None, ["--spec must be a JSON object with keys: %s" % ", ".join(REVIEW_KEYS)]
+    errs = []
+    bad = sorted(set(spec) - set(REVIEW_KEYS))
+    if bad: errs.append("unknown review spec key(s) %s (keys: %s)" % (bad, ", ".join(REVIEW_KEYS)))
+    ef = spec.get("extra_files")
+    if ef is not None and not (isinstance(ef, str) or (isinstance(ef, list) and all(isinstance(x, str) or (isinstance(x, dict) and isinstance(x.get("path"), str)) for x in ef))):
+        errs.append("extra_files must be \"none\", or a list of paths / {\"path\", \"what\"}")
+    for p, _ in spec_files(spec):
+        if not safe_rel(p): errs.append("extra_files path %r must be relative to the workspace with no '..'" % p)
+    return {k: spec[k] for k in REVIEW_KEYS if k in spec}, errs
+
+def latest_spec(t):
+    for e in reversed(t.get("log") or []):
+        if isinstance(e.get("spec"), dict): return e["spec"]
+    return None
+
+def spec_missing(spec):
+    return [k for k in REVIEW_KEYS if not spec or spec.get(k) in (None, "", [], {})]
+
+def spec_files(spec):
+    """[(path, what)] the reviewer must write besides the declared evidence."""
+    ef = (spec or {}).get("extra_files"); out = []
+    for x in ef if isinstance(ef, list) else []:
+        if isinstance(x, str): out.append((x, ""))
+        elif isinstance(x, dict) and isinstance(x.get("path"), str): out.append((x["path"], str(x.get("what") or "")))
+    return out
 
 def validate_decl(meta):
     """Problems in a pack's stages/roles declaration (for check: route to the pack's skill zone)."""
@@ -54,16 +146,30 @@ def validate_decl(meta):
         if r is not None and isinstance(roles, dict) and r not in roles: probs.append("stage %s uses role %r not listed in roles" % (s.get("stage_id"), r))
         for e in s.get("evidence") or []:
             sh = e.get("shape") if isinstance(e, dict) else None
-            if isinstance(e, dict) and not isinstance(e.get("path"), str): probs.append("stage %s: evidence object needs a path" % s.get("stage_id"))
+            if isinstance(e, dict) and not isinstance(e.get("path"), str) and not isinstance(e.get("kind"), str): probs.append("stage %s: evidence object needs a path or a kind" % s.get("stage_id"))
+            if isinstance(e, dict) and "kind" in e and (not isinstance(e["kind"], str) or not e["kind"]): probs.append("stage %s: evidence kind must be a non-empty string" % s.get("stage_id"))
             if isinstance(sh, dict):
                 bad = sorted(set(sh) - SHAPE_KEYS)
                 if bad: probs.append("stage %s: unknown shape key(s) %s (known: %s)" % (s.get("stage_id"), bad, sorted(SHAPE_KEYS)))
+                if "folder" in sh:
+                    fo = sh["folder"]
+                    if not (fo is True or (isinstance(fo, dict) and set(fo) <= {"min_files"} and isinstance(fo.get("min_files", 1), int))): probs.append("stage %s: shape.folder must be true or {\"min_files\": N}" % s.get("stage_id"))
+                    if set(sh) - {"folder"}: probs.append("stage %s: shape.folder cannot be combined with file shapes %s" % (s.get("stage_id"), sorted(set(sh) - {"folder"})))
+                vd = sh.get("verdict")
+                if isinstance(vd, dict):
+                    vb = sorted(set(vd) - VERDICT_KEYS)
+                    if vb: probs.append("stage %s: unknown verdict key(s) %s (known: %s)" % (s.get("stage_id"), vb, sorted(VERDICT_KEYS)))
+                    if "keys" in vd and not (isinstance(vd["keys"], list) and all(isinstance(k, str) and k for k in vd["keys"])): probs.append("stage %s: verdict.keys must be a list of strings" % s.get("stage_id"))
+                    if "keys_from" in vd and not isinstance(vd["keys_from"], str): probs.append("stage %s: verdict.keys_from must be a kind or a path to a JSON file" % s.get("stage_id"))
                 for rx in list(sh.get("patterns") or []) + [w for w in (sh.get("verdict") or {}).get("words") or []]:
                     try: re.compile(rx)
                     except (re.error, TypeError): probs.append("stage %s: bad regex %r" % (s.get("stage_id"), rx))
+    kinds = [e["kind"] for x in st or [] if isinstance(x, dict) for e in x.get("evidence") or [] if isinstance(e, dict) and isinstance(e.get("kind"), str)]
+    dk = sorted({k for k in kinds if kinds.count(k) > 1})
+    if dk: probs.append("duplicate evidence kind %s (a kind names one path across the whole pack)" % dk)
     return probs
 
-def check_shape(text, sh):
+def check_shape(text, sh, ws=None):
     """-> list of shape failures (empty = ok)."""
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     fails = []
@@ -77,22 +183,51 @@ def check_shape(text, sh):
     v = sh.get("verdict")
     if isinstance(v, dict):
         words = v.get("words") or ["AGREE", "DISAGREE"]
-        wrx = re.compile(r"\b(%s)\b" % "|".join(words))
-        vl = [l for l in lines if wrx.search(l)]
+        wrx = re.compile(r"\b(%s)\b" % "|".join(words)); keys = None
+        if "keys" in v or "keys_from" in v:
+            keys = list(v.get("keys") or [])
+            kf = v.get("keys_from")
+            if kf:
+                try:
+                    kd = json.loads((ws / norm(kf)).read_bytes().decode("utf-8-sig")) if ws is not None else None
+                    if not isinstance(kd, dict): fails.append("keys_from %s is not a JSON object" % kf)
+                    else: keys += [k for k in kd if k not in keys]
+                except (OSError, ValueError): fails.append("keys_from %s is missing or not valid JSON" % kf)
+        if keys is not None:
+            pre = r"^[\s>*\-+|`]*(?:\d+[.)]\s*)?"; post = r"[\s`*|]*[:：]\s*\**\s*(?:%s)\b" % "|".join(words)
+            krx = re.compile(pre + "(?:%s)" % "|".join(re.escape(k) for k in sorted(keys, key=len, reverse=True)) + post) if keys else None
+            grx = re.compile(pre + r"([^\s:：`|*]+)" + post)
+            vl = [l for l in lines if krx and krx.search(l)]
+            have = {k for k in keys if any(re.search(pre + re.escape(k) + post, l) for l in vl)}
+            miss = [k for k in keys if k not in have]
+            if miss: fails.append("no 'key: %s' verdict line for key(s) %s" % ("|".join(words), miss[:10] + (["... +%d" % (len(miss) - 10)] if len(miss) > 10 else [])))
+            unk = sorted({m.group(1) for m in (grx.search(l) for l in lines) if m and m.group(1) not in keys})
+            if unk: fails.append("verdict line(s) name key(s) %s that are not declared keys" % unk[:10])
+        else: vl = [l for l in lines if wrx.search(l)]
         if len(vl) < int(v.get("min") or 1): fails.append("has %d verdict line(s) (%s), needs at least %d" % (len(vl), "|".join(words), int(v.get("min") or 1)))
         for it in v.get("items") or []:
             if not any(str(it) in l for l in vl): fails.append("no verdict line for item %r" % it)
     return fails
 
-def evidence_status(ws, path, sh, exists_in):
-    """-> (ok, detail)"""
+def count_files(p):
+    """Files under a folder, recursively, ignoring dot-files (a .gitkeep does not make a folder non-empty)."""
+    return sum(1 for x in p.rglob("*") if x.is_file() and not any(part.startswith(".") for part in x.relative_to(p).parts))
+
+def evidence_status(ws, path, sh, exists_in, kind=None):
+    """-> (ok, detail). shape.folder: exists, is a folder, holds at least min_files (default 1) files."""
+    if path is None: return False, "kind %r is not bound to a path (bind it: python hook append WORKSPACE TICKET --bind %s=PATH)" % (kind, kind)
     if not exists_in(ws, path): return False, "missing"
-    p = ws / path.replace("\\", "/").lstrip("/")
+    p = ws / norm(path)
     if not sh: return True, "exists"
-    if p.is_dir(): return (any(p.iterdir()), "folder" if any(p.iterdir()) else "empty folder")
+    if "folder" in sh:
+        fo = sh["folder"]; mn = int(fo.get("min_files", 1)) if isinstance(fo, dict) else 1
+        if not p.is_dir(): return False, "is a file; this evidence must be a folder"
+        n = count_files(p)
+        return (n >= mn), ("folder, %d file(s)" % n if n >= mn else "folder has %d file(s), needs at least %d" % (n, mn))
+    if p.is_dir(): return False, "is a folder; this shape expects a file"
     try: text = p.read_text("utf-8", errors="replace")
     except OSError as x: return False, "unreadable (%s)" % x
-    f = check_shape(text, sh)
+    f = check_shape(text, sh, ws)
     return (not f), ("exists, shape ok" if not f else "shape: " + "; ".join(f))
 
 def current_stage(t, stages):
@@ -122,10 +257,10 @@ def gate_problems(ws, stages, sid, exists_in, label=None):
     probs = []
     for s in stages:
         if s["stage_id"] != sid: continue
-        for p, sh in ev_items(s):
-            ok, why = evidence_status(ws, p, sh, exists_in)
-            if not ok: probs.append(("%s: evidence %s %s" % (label or "stage " + sid, p, why),
-                                     "create or fix %s as the pack's method describes (python hook show WORKSPACE TICKET prints it)" % p))
+        for p, sh, kd in ev_items(s):
+            ok, why = evidence_status(ws, p, sh, exists_in, kd)
+            if not ok: probs.append(("%s: evidence %s %s" % (label or "stage " + sid, p or "kind " + str(kd), why),
+                                     ("bind it or create it" if p is None else "create or fix %s as the pack's method describes" % p) + " (python hook show WORKSPACE TICKET prints it)"))
     return probs
 
 def move_problems(ws, t, stages, target, exists_in):

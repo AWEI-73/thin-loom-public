@@ -1,0 +1,23 @@
+{
+  "packId": "research-brief",
+  "version": "1.0.0",
+  "minimumCoreVersion": "0.3.5",
+  "files": ["SKILL.md", "pack.json"],
+  "roles": {
+    "doer": "pulls the source with a script, computes the numbers, writes the brief",
+    "reviewer": "did not do the work: recomputes with their own code and writes one 'key: AGREE|DISAGREE' line per number"
+  },
+  "stages": [
+    { "stage_id": "collect", "role": "doer",
+      "evidence": [ { "kind": "data", "path": "out/data", "shape": { "folder": { "min_files": 1 } } } ] },
+    { "stage_id": "compute", "role": "doer",
+      "evidence": [ { "kind": "script", "path": "out/compute.py" }, { "kind": "metrics", "path": "out/metrics.json" } ] },
+    { "stage_id": "interpret", "role": "doer",
+      "evidence": [ { "kind": "brief", "path": "out/brief.md",
+                      "shape": { "min_lines": 10, "patterns": ["(?im)^#+\\s*(numbers|數字)", "(?im)^#+\\s*(reading|解讀)", "(?im)^#+\\s*(limits|限制)"] } } ] },
+    { "stage_id": "review", "role": "reviewer",
+      "evidence": [ { "kind": "review", "path": "out/review.md",
+                      "shape": { "min_lines": 15, "patterns": ["(?im)^#+\\s*(conclusion|結論)"],
+                                 "verdict": { "words": ["AGREE", "DISAGREE"], "min": 5, "keys_from": "metrics" } } } ] }
+  ]
+}

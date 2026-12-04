@@ -5,6 +5,7 @@ exit 0 = all pass. Requires the test-only package jsonschema (pip install jsonsc
 import json, os, shutil, subprocess, sys, tempfile, hashlib
 from pathlib import Path
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+os.environ.pop("LOOM_AGENT", None)  # a caller's identity must not leak into the tests
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples"
@@ -385,7 +386,7 @@ def main():
 
 
         print("[close respects check blocks; optional acceptance evidence]")
-        # dots case 1: same pack, same change; unmarked ticket closes, required ticket does not without evidence
+        # external-tester case 1: same pack, same change; unmarked ticket closes, required ticket does not without evidence
         accw = td / "accept"; hook("init", str(accw), "--owner", "owner-a", "--agent", "agent-a")
         hook("install", str(accw), str(EX / "ok/packs/demo/1.0.0"))
         hook("open", str(accw), "--capability", "cap.example.outline.v1", "--id", "t-plain")
@@ -410,7 +411,7 @@ def main():
         rc, j, err = hook("append", str(accw), "t-can", "--by", "agent-a", "--status", "cancelled", "--note", "abandon")
         ok(rc == 0 and j["status"] == "cancelled", "cancelled does not require acceptance evidence", err)
 
-        # dots case 2: no Core — check blocks, close to done must also refuse
+        # external-tester case 2: no Core — check blocks, close to done must also refuse
         nc = td / "nocore-close"; hook("init", str(nc), "--agent", "agent-a")
         hook("install", str(nc), str(EX / "ok/packs/demo/1.0.0"))
         hook("open", str(nc), "--capability", "cap.example.outline.v1")
@@ -608,7 +609,7 @@ def main():
         rc, j, err = H9("append", str(s9), "t-0001", "--stage", "review", "--handoff-to", "alice", agent="alice")
         ok(rc == 2 and "cannot be the reviewer" in err, "0.9 role: handing the review to a doer is refused", err)
         rc, j, err = H9("append", str(s9), "t-0001", "--stage", "review", "--handoff-to", "bobb", "--note", "check every number in out/c.md", agent="alice")
-        ok(rc == 0 and j.get("warnings") and "bobb" in err and t9()["agent"] == "bobb", "0.9 unknown --handoff-to: written, with a warning naming the agent", err)
+        ok(rc == 0 and not j.get("warnings") and t9()["agent"] == "bobb" and "bobb" in json.loads((s9 / "host-index.json").read_text())["agents"] and t9()["log"][-1].get("agent_registered") == "bobb", "0.9.1 handoff to a new name: no false warning, agent registered in host-index and on the log row", err)
         rc, j, err = H9("claim", str(s9), "t-0001", agent="bob")
         ok(rc == 0 and t9()["agent"] == "bob", "0.9 typo recovered by an explicit takeover", err)
         rc, j, err = H9("show", str(s9), "t-0001", agent="bob")
@@ -674,14 +675,143 @@ def main():
         ok("Source system (Core + host)" in docs9["README.md"] and "來源系統（Core＋host）" in docs9["PROTOCOL.md"], "0.9 docs: working-mode matrix vs the source system")
         ok(all(k in docs9["PACKS.md"] for k in ("stage_id", "optional", "min_lines", "headings", "patterns", "verdict")), "0.9 PACKS.md documents stages and every shape key")
         ok((EX / "staged_pack/pack.json").exists() and hook("check", str(s9))[0] == 0, "0.9 staged example pack ships")
+        print("[0.9.1: generic packs (kinds), folder shape, review spec, agent registry, verdict keys]")
+        sys.path.insert(0, str(ROOT / "hook")); import stages as ST
+        RB = EX / "research_brief"
+        def sha(d): return hashlib.sha256(b"".join(f.read_bytes() for f in sorted(Path(d).rglob("*")) if f.is_file())).hexdigest()
+        # folder shape semantics (documented): exists, is a folder, >= min_files files (default 1), dot-files do not count
+        fx = td / "fx"; (fx / "d").mkdir(parents=True); (fx / "f.txt").write_text("x"); ex_ = lambda w, x: (w / x).exists()
+        ev = lambda path, sh: ST.evidence_status(fx, path, sh, ex_)
+        ok(ev("d", {"folder": True})[0] is False and "0 file" in ev("d", {"folder": {}})[1], "0.9.1 folder shape: an empty folder fails")
+        (fx / "d/.gitkeep").write_text(""); ok(ev("d", {"folder": {"min_files": 1}})[0] is False, "0.9.1 folder shape: a dot-file does not count")
+        (fx / "d/a.csv").write_text("1"); ok(ev("d", {"folder": True})[0] is True and ev("d", {"folder": {"min_files": 2}})[0] is False, "0.9.1 folder shape: default min_files 1; min_files 2 needs two")
+        (fx / "d/sub").mkdir(); (fx / "d/sub/b.csv").write_text("2"); ok(ev("d", {"folder": {"min_files": 2}})[0] is True, "0.9.1 folder shape: files are counted recursively")
+        ok(ev("f.txt", {"folder": True})[0] is False and "folder" in ev("f.txt", {"folder": True})[1], "0.9.1 folder shape on a file: refused")
+        ok(ev("d", {"min_lines": 1})[0] is False and "is a folder" in ev("d", {"min_lines": 1})[1], "0.9.1 a file shape on a folder is refused (no dummy min_lines trick)")
+        ok(ev("d", None)[0] is True and ev("nope", {"folder": True})[1] == "missing", "0.9.1 no shape: a folder just has to exist")
+        # verdict keys: 'key: AGREE|DISAGREE'
+        (fx / "m.json").write_text(json.dumps({"mean": 1, "n": 2}))
+        vs = {"verdict": {"words": ["AGREE", "DISAGREE"], "min": 2, "keys_from": "m.json"}}
+        good = "# Review\nmean: AGREE mine=1\n- n: DISAGREE mine=3\n## Conclusion\nAGREE overall except n\n"
+        ok(ST.check_shape(good, vs, fx) == [], "0.9.1 verdict keys_from metrics file: every top-level key covered; prose lines with the word are ignored")
+        ok(any("key(s) ['n']" in f for f in ST.check_shape("mean: AGREE\nAGREE everything\nAGREE really\n", vs, fx)), "0.9.1 verdict keys: a missing key is named")
+        ok(any("not declared keys" in f and "bogus" in f for f in ST.check_shape(good + "bogus: AGREE\n", vs, fx)), "0.9.1 verdict keys: a line for an undeclared key is refused")
+        ok(ST.check_shape("`mean`: **AGREE**\n1. n: AGREE\n", {"verdict": {"min": 2, "keys": ["mean", "n"]}}, fx) == [], "0.9.1 verdict keys: declared list, markdown decoration and numbering tolerated")
+        ok(any("keys_from" in f for f in ST.check_shape(good, {"verdict": {"keys_from": "nope.json"}}, fx)), "0.9.1 verdict keys_from: a missing file is a shape failure, not a crash")
+        # generic pack: the example ships, installs unchanged, two different tasks bind their own paths
+        ok((RB / "pack.json").exists() and (RB / "SKILL.md").exists(), "0.9.1 research-brief ships as a generic example pack")
+        g = td / "g1"; H9("init", str(g), "--owner", "boss", "--agent", "alice"); rc, j, err = H9("install", str(g), str(RB))
+        before_pack = sha(g / "packs/research-brief/1.0.0")
+        ok(rc == 0 and before_pack == sha(RB), "0.9.1 generic pack installs byte-identical", err)
+        rc, j, err = H9("open", str(g), "--capability", "research-brief", "--by", "alice", "--acceptance", "--bind", "data=out/raw-coffee", "--bind", "brief=out/report-coffee.md")
+        gt = lambda tid="t-0001": json.loads((g / ("tickets/%s.json" % tid)).read_text("utf-8"))
+        ok(rc == 0 and gt()["log"][0].get("bind") == {"data": "out/raw-coffee", "brief": "out/report-coffee.md"} and "evidence kinds" in err and "out/raw-coffee" in err, "0.9.1 open --bind: task paths recorded on the first log row and listed", err)
+        ok("&& python" not in err and "check &&" not in err and "the reviewer closes it" in err, "0.9.1 open --acceptance on a staged pack: the next hint no longer says check && close", err)
+        nw0 = td / "acc-nostage"; H9("init", str(nw0), "--agent", "alice"); H9("install", str(nw0), str(td / "note-src"))
+        rc, j, err = H9("open", str(nw0), "--capability", "note", "--by", "alice", "--acceptance", "--evidence", "out/r.md")
+        ok(rc == 0 and "check &&" not in err and "&& python" not in err and "hand it to the reviewer" in err and "next: do the work" not in err, "0.9.1 open --acceptance on an unstaged pack: no 'check && close' hint, says to hand it to the reviewer", err)
+        rc, j, err = H9("open", str(g), "--capability", "research-brief", "--by", "alice", "--id", "t-0002")
+        ok(rc == 0 and "out/data (default)" in err and gt("t-0002")["log"][0].get("bind") is None, "0.9.1 open without --bind: pack defaults, no pack edit", err)
+        rc, j, err = H9("open", str(g), "--capability", "research-brief", "--bind", "nope=x", "--id", "t-0003")
+        ok(rc == 3 and j and j["ok"] is False and "nope" in err and "Fix:" in err and not (g / "tickets/t-0003.json").exists(), "0.9.1 open --bind with an undeclared kind: refused with the kind list", err)
+        rc, j, err = H9("open", str(g), "--capability", "research-brief", "--bind", "data=../x", "--id", "t-0003")
+        ok(rc == 3 and "relative" in err, "0.9.1 --bind refuses a path that leaves the workspace", err)
+        rc, j, err = H9("append", str(g), "t-0001", "--stage", "compute", "--by", "alice")
+        ok(rc == 2 and "out/raw-coffee" in err, "0.9.1 stage gate checks the ticket's bound path, not the pack default", err)
+        (g / "out/raw-coffee").mkdir(parents=True); (g / "out/raw-coffee/.keep").write_text("")
+        rc, j, err = H9("append", str(g), "t-0001", "--stage", "compute", "--by", "alice")
+        ok(rc == 2 and "0 file" in err, "0.9.1 stage gate: a folder with only a dot-file is not data", err)
+        (g / "out/raw-coffee/px.csv").write_text("d,p\n1,3\n2,4\n")
+        rc, j, err = H9("append", str(g), "t-0001", "--stage", "compute", "--by", "alice", "--note", "pulled")
+        ok(rc == 0, "0.9.1 stage gate passes with a non-empty bound folder", err)
+        (g / "out/compute.py").write_text("print(1)\n"); (g / "out/metrics.json").write_text(json.dumps({"mean_p": 3.5, "n": 2}))
+        rc, j, err = H9("append", str(g), "t-0001", "--stage", "interpret", "--by", "alice", "--note", "computed")
+        ok(rc == 0, "0.9.1 compute gate (script + metrics defaults)", err)
+        brief = "# Numbers\n" + "".join("- line %d\n" % i for i in range(6)) + "# Reading\nflat\n# Limits\nsmall\n"
+        rc, j, err = H9("append", str(g), "t-0001", "--stage", "review", "--handoff-to", "bob", "--by", "alice")
+        ok(rc == 2 and "out/report-coffee.md" in err, "0.9.1 interpret gate wants the bound brief path", err)
+        (g / "out/report-coffee.md").write_text(brief)
+        # handoff into review without a review spec: a hint, not a block
+        rc, j, err = H9("append", str(g), "t-0001", "--stage", "review", "--handoff-to", "bob", "--by", "alice", "--note", "please check")
+        ok(rc == 0 and j.get("hints") and "review spec incomplete" in j["hints"][0] and all(k in j["hints"][0] for k in ST.REVIEW_KEYS) and gt()["agent"] == "bob", "0.9.1 handoff into review without a spec: hint listing all keys, not a block", err)
+        ok(gt()["log"][-1].get("agent_registered") == "bob" and "bob" in json.loads((g / "host-index.json").read_text())["agents"], "0.9.1 first handoff registers the agent (host-index agents + log row)")
+        rc, j, err = H9("show", str(g), "t-0001", agent="bob")
+        ok(rc == 0 and "REVIEW SPEC" in err and "NOT GIVEN" in err and j["review_spec_missing"] == list(ST.REVIEW_KEYS), "0.9.1 show: the review spec block is prominent and says what is missing", err)
+        # the reviewer hands it back (rework); the doer hands over again, this time with a spec
+        rc, j, err = H9("append", str(g), "t-0001", "--by", "bob", "--stage", "interpret", "--handoff-to", "alice", "--note", "spec missing; hand over again with --spec")
+        ok(rc == 0 and gt()["agent"] == "alice", "0.9.1 rework: the reviewer can hand it back to the doer", err)
+        rc, j, err = H9("append", str(g), "t-0001", "--by", "alice", "--stage", "review", "--handoff-to", "bob", "--note", "x", "--spec", '{"bogus": 1}')
+        ok(rc == 3 and "unknown review spec key" in err and "Fix:" in err, "0.9.1 --spec with an unknown key: error with the key list", err)
+        rc, j, err = H9("append", str(g), "t-0001", "--by", "alice", "--stage", "review", "--handoff-to", "bob", "--note", "x", "--spec", '{"extra_files": [{"path": "../x"}]}')
+        ok(rc == 3 and "relative" in err, "0.9.1 --spec extra_files path must stay inside the workspace", err)
+        spec_file = td / "spec.json"; spec_file.write_text(json.dumps({"out_dir": "out/review-data", "sample": "", "defs": ["units: price in NTD", "rounding: sum the rounded rows"], "extra_files": [{"path": "out/review-notes.md", "what": "friction notes"}]}))
+        rc, j, err = H9("append", str(g), "t-0001", "--by", "alice", "--stage", "review", "--handoff-to", "bob", "--note", "spec attached", "--spec", str(spec_file))
+        ok(rc == 0 and j.get("hints") and "missing or empty: sample)" in j["hints"][0], "0.9.1 --spec FILE: an empty key (sample) is named in the hint; filled keys are not", err)
+        ok(gt()["log"][-1]["spec"]["out_dir"] == "out/review-data", "0.9.1 the spec is stored on the (hashed) handoff row")
+        rc, j, err = H9("show", str(g), "t-0001", agent="bob")
+        ok(rc == 0 and "units: price in NTD" in err and "out/review-data" in err and "out/review-notes.md" in err and "friction notes" in err and "(review spec)" in err, "0.9.1 show prints the spec values and lists the extra file as evidence", err)
+        ok(j["review_spec"]["out_dir"] == "out/review-data" and j["review_spec_missing"] == ["sample"], "0.9.1 show JSON carries review_spec and review_spec_missing")
+        rc, j, err = H9("append", str(g), "t-0001", "--by", "bob", "--stage", "review", "--note", "x")
+        ok(rc == 0, "0.9.1 the reviewer keeps writing at the review stage (the spec is still the latest)", err)
+        # the reviewer: keys come from metrics.json
+        (g / "out/review.md").write_text("# Review\n" + "".join("note %d\n" % i for i in range(8)) + "mean_p: AGREE mine=3.5\n## Conclusion\nok\n" + "x\n" * 5)
+        rc, j, err = H9("close", str(g), "t-0001", "--by", "bob")
+        ok(rc == 2 and "n" in err and "verdict line" in err, "0.9.1 close refused: review lacks a 'key: AGREE' line for key n (and a verdict line count)", err)
+        with open(g / "out/review.md", "a") as fh: fh.write("n: AGREE mine=2\nmean_p: AGREE again\nn: AGREE again\nn: AGREE third\n")
+        rc, j, err = H9("close", str(g), "t-0001", "--by", "bob")
+        ok(rc == 2 and "out/review-notes.md" in err and "review spec" in err, "0.9.1 close refused until the reviewer's extra file from the spec exists", err)
+        (g / "out/review-notes.md").write_text("friction\n")
+        rc, j, err = H9("close", str(g), "t-0001", "--by", "bob")
+        ok(rc == 0 and gt()["status"] == "done", "0.9.1 generic-pack flow on a fresh task closes with no pack edit", err)
+        ok(sha(g / "packs/research-brief/1.0.0") == before_pack, "0.9.1 the installed pack is unchanged after the whole task")
+        # a second task on the same installed pack binds different names and does not see the first task's files
+        rc, j, err = H9("append", str(g), "t-0002", "--stage", "compute", "--by", "alice", "--bind", "data=out/raw-other")
+        ok(rc == 2 and "out/raw-other" in err and "out/raw-coffee" not in err, "0.9.1 bindings are per ticket", err)
+        rc, j, err = H9("check", str(g), "--no-append")
+        ok(rc == 0, "0.9.1 check passes on the finished workspace", err)
+        # typo vs new name
+        w = td / "g2"; H9("init", str(w), "--owner", "boss", "--agent", "alice"); H9("init", str(w), "--agent", "reviewer-main"); H9("install", str(w), str(sp))
+        H9("open", str(w), "--capability", "staged", "--by", "alice")
+        rc, j, err = H9("append", str(w), "t-0001", "--by", "alice", "--handoff-to", "reviewer-man", "--note", "x")
+        ok(rc == 0 and j.get("warnings") and "reviewer-main" in j["warnings"][0] and "reviewer-man" in json.loads((w / "host-index.json").read_text())["agents"], "0.9.1 a name one edit from a known agent warns (likely typo) and still registers", err)
+        H9("claim", str(w), "t-0001", agent="alice")
+        rc, j, err = H9("append", str(w), "t-0001", "--by", "alice", "--handoff-to", "carol", "--note", "x")
+        ok(rc == 0 and not j.get("warnings") and j.get("agent_registered") == "carol", "0.9.1 a clearly new name does not warn", err)
+        H9("claim", str(w), "t-0001", agent="alice")
+        rc, j, err = H9("append", str(w), "t-0001", "--by", "alice", "--handoff-to", "carol", "--note", "again")
+        ok(rc == 0 and not j.get("warnings") and "agent_registered" not in j, "0.9.1 a second handoff to a registered agent is silent", err)
+        # tamper: bind/spec live on hashed log rows
+        tf = g / "tickets/t-0001.json"; tt = json.loads(tf.read_text()); tt["log"][0]["bind"]["data"] = "out/else"; tf.write_text(json.dumps(tt))
+        rc, j, err = H9("check", str(g), "--no-append")
+        ok(rc == 2 and "log_tampered" in [d["type"] for d in j["drift"]], "0.9.1 editing a recorded --bind is log_tampered")
+        # declaration checks
+        bk = td / "badkinds"; shutil.copytree(RB, bk); m = json.loads((bk / "pack.json").read_text()); m["packId"] = "badkinds"
+        m["stages"][0]["evidence"][0]["shape"] = {"folder": {"min_files": "x"}}
+        m["stages"][3]["evidence"][0]["shape"]["verdict"]["bogus"] = 1
+        m["stages"][1]["evidence"].append({"kind": "data"}); (bk / "pack.json").write_text(json.dumps(m))
+        bw = td / "g3"; H9("init", str(bw), "--agent", "alice"); H9("install", str(bw), str(bk))
+        rc, j, err = H9("check", str(bw), "--no-append")
+        ok(rc == 4 and "folder" in err and "bogus" in err and "duplicate evidence kind" in err, "0.9.1 bad kind/folder/verdict declarations route pack_stages_invalid", err)
+        # unbound kind (no default path)
+        nb = td / "nobind"; (nb / "").mkdir(); (nb / "pack.json").write_text(json.dumps({"packId": "nobind", "version": "1.0.0", "stages": [{"stage_id": "a", "role": "doer", "evidence": [{"kind": "out"}]}, {"stage_id": "b", "role": "doer"}]})); (nb / "SKILL.md").write_text("# nobind\n")
+        nw = td / "g4"; H9("init", str(nw), "--agent", "alice"); H9("install", str(nw), str(nb)); H9("open", str(nw), "--capability", "nobind")
+        rc, j, err = H9("append", str(nw), "t-0001", "--stage", "b", "--by", "alice")
+        ok(rc == 2 and "not bound" in err and "--bind out=" in err, "0.9.1 an unbound kind blocks the gate and says how to bind it", err)
+        (nw / "res.txt").write_text("x")
+        rc, j, err = H9("append", str(nw), "t-0001", "--stage", "b", "--by", "alice", "--bind", "out=res.txt")
+        ok(rc == 0 and json.loads((nw / "tickets/t-0001.json").read_text())["log"][-1]["bind"] == {"out": "res.txt"}, "0.9.1 --bind on the stage move itself satisfies the gate of the stage being left", err)
+        docs91 = {n: (ROOT / n).read_text("utf-8") for n in ("README.md", "SKILL.md", "PROTOCOL.md", "PACKS.md")}
+        ok(all(k in docs91["PACKS.md"] for k in ("kind", "--bind", "folder", "min_files", "keys_from", "review spec", "out_dir", "extra_files", "agent_registered")), "0.9.1 PACKS.md documents kinds, folder shape, verdict keys, review spec, agent registry")
+        ok(all("--spec" in docs91[n] and "--bind" in docs91[n] for n in ("README.md", "SKILL.md", "PROTOCOL.md")), "0.9.1 README/SKILL/PROTOCOL mention --bind and --spec")
+        ok("form, not truth" in docs91["PACKS.md"], "0.9.1 PACKS.md says verdict keys are form, not truth")
         print("[naming]")
         name = PRODUCT["NAME"]
         leaks = [str(p.relative_to(ROOT)) for p in ROOT.rglob("*")
-                 if p.is_file() and p.name != "product.json" and "__pycache__" not in p.parts
+                 if p.is_file() and p.name != "product.json" and "__pycache__" not in p.parts and ".git" not in p.relative_to(ROOT).parts
                  and (name in p.name or name in p.read_text("utf-8", "replace"))]
         ok(not leaks, "product name appears only in product.json", str(leaks))
         r2 = td / "renamed"
-        shutil.copytree(ROOT, r2, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT, r2, ignore=shutil.ignore_patterns("__pycache__", ".git"))
         pj = json.loads((r2 / "product.json").read_text()); pj["NAME"] = "renamed-x"; (r2 / "product.json").write_text(json.dumps(pj))
         rc, j, err = hook("check", str(td / "ok"), "--no-append", root=r2)
         ok(rc == 0 and j["product"] == "renamed-x", "rename = edit one field; hook follows it")
@@ -718,6 +848,9 @@ def main():
                     ok(err is not None, "%s: %s correctly fails %s schema" % (case, rel, sch))
                 else:
                     ok(err is None, "%s: %s validates against %s" % (case, rel, sch), str(err))
+        for ex_pack in (EX / "research_brief" / "pack.json", EX / "staged_pack" / "pack.json"):
+            try: jsonschema.validate(json.loads(ex_pack.read_text("utf-8")), schemas["pack"]); ok(True, "%s validates against the pack schema" % ex_pack.parent.name)
+            except jsonschema.ValidationError as x: ok(False, "%s validates against the pack schema" % ex_pack.parent.name, str(x)[:200])
         # a generated hub ticket must validate
         hs = hub_tickets(td / "hub1")
         if hs:

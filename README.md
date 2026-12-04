@@ -34,10 +34,12 @@ Exit codes: 0 pass | 2 block or refused | 3 usage/tool error | 4 routed to hub/.
 - **close** (to done) is refused (exit 2) whenever `check` would exit 2, including Core not found when a `domain/` pack is installed. All reasons are listed together, each with a `Fix:`. Route-tier drift (exit 4) does not stop a worker ticket from closing; a hub ticket still closes only when its drift key is gone. There is no force flag.
 - **cancel** is `python P/hook append W T --status cancelled --note "why"`. It is allowed even when check blocks, and needs no evidence. (`close` takes no `--status`.)
 - **acceptance**: `open W --capability ID --acceptance [--evidence PATH ...]` marks the ticket. Evidence is declared at open: every declared path must exist in the workspace at close, and `close` then needs no `--evidence`. If nothing was declared, pass `close W T --evidence PATH` (an existing file inside the workspace; repeatable, and every path you pass must exist). The paths are written on the close log row. Unmarked tickets are unchanged.
-- **identity**: who is writing comes from `--by NAME`, else the environment variable `LOOM_AGENT` (set it once per agent session), else a default: the ticket's current agent for `append`/`close`, the workspace `writer_id` for `open`/`claim`. A row written under the default is marked `by_default: true`, and the reviewer stage refuses a default identity. `host-index.json` has `owner` (the person), `writer_id` (the workspace default agent; `init --agent NAME` sets it) and optional `agents` (known names; `init W --agent NAME` on an existing workspace adds one). A `--handoff-to` name never seen in the workspace is written with a warning. `ticket.agent` is who currently holds that ticket (it starts as `writer_id`, or `open --agent NAME`). Only `ticket.agent` (and `owner`) may append.
+- **identity**: who is writing comes from `--by NAME`, else the environment variable `LOOM_AGENT` (set it once per agent session), else a default: the ticket's current agent for `append`/`close`, the workspace `writer_id` for `open`/`claim`. A row written under the default is marked `by_default: true`, and the reviewer stage refuses a default identity. `host-index.json` has `owner` (the person), `writer_id` (the workspace default agent; `init --agent NAME` sets it) and optional `agents` (known names; `init W --agent NAME` on an existing workspace adds one). The first `--handoff-to` to a new name registers it in `agents` (the handoff log row carries `agent_registered`); it warns only when the name is within a small edit distance of a known agent (likely typo). `ticket.agent` is who currently holds that ticket (it starts as `writer_id`, or `open --agent NAME`). Only `ticket.agent` (and `owner`) may append.
 - **handoff vs takeover**: the holder hands off with `append W T --by <holder> --handoff-to <other>`. If the holder is unavailable, anyone can take over with `claim W T --by <you>`; the log gets a row `takeover from <holder>`. On a `zone: owner` ticket only the owner may claim.
 - **stages** (optional, declared by the pack): an ordered list such as collect > compute > interpret > review. `append W T --stage NEXT` moves the ticket on. Enforced: no skipping a stage unless the pack marks it `optional`, and the stage being left must have its declared evidence (and its shape, if declared). Going back to an earlier stage (rework) is always allowed. Close needs the last stage (or only optional ones left) and all passed stages' evidence. How each stage is done is the pack's method, shown by `show`.
-- **evidence shape** (optional, per evidence file): `min_lines`, `headings`, `patterns` (regex), `verdict` (`words` such as AGREE/DISAGREE, `min` lines, optional `items` that each need a verdict line). Mechanical only; whether the content is right is the reviewer's call. A one-word review fails a declared shape.
+- **evidence shape** (optional, per evidence file): `min_lines`, `headings`, `patterns` (regex), `folder` (`true` or `{"min_files": N}`: the path must be a folder holding at least N files, default 1, counted recursively, dot-files ignored), `verdict` (`words` such as AGREE/DISAGREE, `min` lines, optional `items`, and optional `keys` / `keys_from`: every declared key needs a `key: AGREE|DISAGREE` line, and a line for an undeclared key is refused; `keys_from` is an evidence kind or a JSON file whose top-level keys are the items). Mechanical only: form, not truth. A one-word review fails a declared shape.
+- **evidence kinds** (generic packs): the pack names evidence by *kind* (`data`, `script`, `metrics`, `brief`, `review`...) with a default path and a shape; the ticket binds kinds to the task's own paths: `open W --capability ID --bind data=out/raw-x --bind brief=out/report.md`, or later `append W T --bind kind=path` (also together with a `--stage` move; it applies to the stage being left). The pack is never edited per task. Bindings are written on log rows (hashed). `examples/research_brief/` is a generic worked pack.
+- **review spec** (optional, on the handoff into a reviewer stage): `append W T --stage review --handoff-to X --spec FILE|JSON` with keys `out_dir` (where the reviewer writes their own work), `sample` (the spot-check sample or the rule for choosing it), `defs` (definitions and tolerances: units, rounding order, population), `extra_files` (files the reviewer must also write, with paths; required at close). Write `"none"` for a key that does not apply. It is stored on the handoff row and `show` prints it prominently. A handoff into review with a missing or empty key prints a hint, never a block.
 - **roles** (optional, soft): the pack may name roles, e.g. `doer` and `reviewer`, and give each stage a role. Enforced: nobody who wrote a row in a `doer` stage may write or close a `reviewer` stage, even after a takeover; the doer enters review only by handing off (`append W T --stage review --handoff-to <reviewer>`). Role descriptions are hints shown by `show`.
 - **zone** (on a ticket): `worker` = opened by `open`; `hub` = routed by the hook for your harness to dispatch; `owner` = the same drift key came back after two closes, so a person must take it.
 - **tamper checks**: tickets keep a hash-chained log plus a `head` (hash and row count) and the top-level `status`/`agent` must match what the log implies. `check` flags edited or removed rows, a removed last row, a hand-edited `status`, and writes by the wrong agent. Scope: this catches accidental edits and drift. Someone who edits the log, `head` and `status` consistently is not detected.
@@ -46,10 +48,10 @@ Exit codes: 0 pass | 2 block or refused | 3 usage/tool error | 4 routed to hub/.
 
 ```
 init    W [--owner N] [--agent N]          install W PACK                 status W
-open    W --capability ID [--pack ID] [--version V] [--by N] [--agent N] [--id T] [--acceptance [--evidence PATH ...]]
+open    W --capability ID [--pack ID] [--version V] [--by N] [--agent N] [--id T] [--bind KIND=PATH ...] [--acceptance [--evidence PATH ...]]
 check   W [--no-fix] [--no-append] [--close T]
 claim   W T [--by N]                       close W T [--by N] [--note TEXT] [--evidence PATH ...]
-append  W T [--by X] [--status S] [--stage ID] [--note TEXT] [--handoff-to Y] [--evidence PATH ...]
+append  W T [--by X] [--status S] [--stage ID] [--note TEXT] [--handoff-to Y] [--bind KIND=PATH ...] [--spec FILE|JSON] [--evidence PATH ...]
 show    W T                                (contract, stage, handoff note, evidence status, method section)
 options anywhere: --core PATH, --subprocess
 ```
@@ -59,7 +61,7 @@ Unknown options are rejected with a `Fix:`.
 ## Layout
 
 ```
-PROTOCOL.md    the protocol (v0.9.0)       SKILL.md   agent-facing usage
+PROTOCOL.md    the protocol (v0.9.1)       SKILL.md   agent-facing usage
 PACKS.md       pack and domain/ layout     policy.json  default autofix/route/block/info map + hints
 schemas/       pack / host-index / ticket  hook/      the hook + CLI (stdlib)
 examples/      ok/, cases/ (32), staged_pack/  tests/     run_examples.py
@@ -68,7 +70,7 @@ tools/         build_dist.py               INTEGRATION-TEST.md   what was run
 
 ## Distributions
 
-`python tools/build_dist.py --out DIR` writes `<NAME>-<version>.zip` (everything) and `<NAME>-slim-<version>.zip` (runtime, schemas, policy, docs and three example packs; under 100 files for tools that cap a skill folder). The slim zip has no `tests/`.
+`python tools/build_dist.py --out DIR` writes `<NAME>-<version>.zip` (everything) and `<NAME>-slim-<version>.zip` (runtime, schemas, policy, docs and four example packs; under 100 files for tools that cap a skill folder). The slim zip has no `tests/`.
 
 ## Test / rebuild
 
@@ -92,7 +94,7 @@ This package was extracted from a larger Core + host system. It keeps the same w
 | Admission history / receipts | opt-in receipt history with commit markers and supersedes | none; the append-only ticket log is the record | — | — |
 | Identity | host-supplied writer, not authenticated | `--by` / `LOOM_AGENT` / default, not authenticated | defaults marked; reviewer stage needs an explicit name | real identity is the harness's job |
 
-## Status (v0.9.0)
+## Status (v0.9.1)
 
 Works as a one-shot stdlib CLI on Python 3.10+ against Core `harness` `>=0.3.5,<0.4.0`.
 

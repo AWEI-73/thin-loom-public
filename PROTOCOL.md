@@ -1,4 +1,4 @@
-# 協定 v0.9.0（獨立版）
+# 協定 v0.9.1（獨立版）
 
 > 產品名稱只存在 `product.json` 的 `NAME`，文件內以「本產品」稱之，改名不需動本文。
 > 本協定只依賴 Core 的**公開 API**（套件 `harness`，版本 `>=0.3.5,<0.4.0`，見 `product.json`），不引用任何外部 repo 的內部路徑。出處在附錄 A。
@@ -106,9 +106,11 @@
 
 **單一寫入者：** 只有 `ticket.agent` 可寫（`owner` 與 `hook:*` 可開單或交接）。換手有兩條路，都留 log：① **交接**：持有者追加一列 `handoff_to`，再改頂層 `agent`；② **接管**（`claim`）：持有者不在時，任何人可明確接管，hook 追加一列 `takeover from <原持有者>`（`by` 為 `hook:takeover`，帶 `handoff_to` 與 `takeover`），再改頂層 `agent`；`zone=owner` 的單只有 `owner` 能 claim。寫錯人的 `Fix:` 先建議請原持有者交接，其次才是接管。
 **單一正本：** 跨 agent 的工作，工單是指示與狀態的唯一正本。下一位要做什麼寫在交接列的 note；聊天只指向工單（W、T、「跑 show」），不重抄內容，兩份正本一定會對不上。接手的人先跑 `show W T`。
-**身分：** `--by`，否則環境變數 `LOOM_AGENT`（每個 agent 的 session 設一次），否則預設：`append`／`close` 用工單目前的 agent，`open`／`claim` 用 `writer_id`。用預設身分寫入的列標 `by_default: true`；驗收者階段拒絕預設身分。`host-index.json` 可選 `agents`（已知名稱；對既有工作區 `init --agent NAME` 會加入）；`--handoff-to` 給了從未出現過的名稱只警告、不擋。身分是名字，不是認證。
+**身分：** `--by`，否則環境變數 `LOOM_AGENT`（每個 agent 的 session 設一次），否則預設：`append`／`close` 用工單目前的 agent，`open`／`claim` 用 `writer_id`。用預設身分寫入的列標 `by_default: true`；驗收者階段拒絕預設身分。`host-index.json` 可選 `agents`（已知名稱；對既有工作區 `init --agent NAME` 會加入）；第一次 `--handoff-to` 新名稱時自動登錄（交接列記 `agent_registered`），只有名稱與已知 agent 編輯距離很近（疑似打錯）時才警告、不擋。身分是名字，不是認證。
 **階段（可選，由包宣告）：** `pack.json` 的 `stages` 是有序清單（`stage_id`、`role`、`optional`、`evidence`）。`append --stage NEXT` 前進。機器只擋：① 不得跳過非 optional 的階段；② 離開的階段，其宣告的證據必須存在且符合 `shape`；③ 關單時須在最後一階段（或之後只剩 optional），且走過的階段證據都在。往回（重做）一律允許。每一階段怎麼做是包的 skill，`show` 會印出方法檔中標題含該 `stage_id` 的段落。目前階段由 log 推得（不另存頂層欄位）；log 裡出現跳階或驗收者＝做事者，`check` 報 `stage_violation`（block）。
-**證據形狀（可選）：** 每個證據檔可宣告 `min_lines`、`headings`、`patterns`、`verdict`（`words`、`min`、`items`）。純機械檢查；內容對不對由驗收者判斷。宣告了形狀時，一個字的 review 過不了。
+**證據形狀（可選）：** 每個證據可宣告 `min_lines`、`headings`、`patterns`、`folder`（`true` 或 `{"min_files": N}`：必須是資料夾且至少 N 個檔案，預設 1，遞迴計算，點開頭檔不算）、`verdict`（`words`、`min`、`items`，以及 `keys`／`keys_from`：每個宣告的 key 都要有一行 `key: AGREE|DISAGREE`，未宣告的 key 被拒；`keys_from` 是證據 kind 或 JSON 檔，取其頂層 key）。純機械檢查，管形式不管真假；內容對不對由驗收者判斷。宣告了形狀時，一個字的 review 過不了。
+**證據 kind（通用包）：** 包以 kind（如 `data`、`script`、`metrics`、`brief`、`review`）宣告證據，附預設路徑與形狀；工單把 kind 綁到本次任務的路徑（`open --bind kind=path`，之後 `append --bind kind=path`，綁定寫在雜湊過的 log 列）。換任務不必改包。範例：`examples/research_brief/`。
+**驗收規格 review spec（可選）：** 交接進驗收階段時用 `--spec FILE|JSON` 附上 `out_dir`（驗收者自己的輸出夾）、`sample`（抽查樣本或選法）、`defs`（定義與容差：單位、捨入順序、母體）、`extra_files`（驗收者還要寫的檔案與路徑，關單時必須存在）。寫在交接列、`show` 醒目列出；缺漏或空值只提示，不擋。
 **軟角色：** 包可宣告 `roles`（例如 `doer`、`reviewer`）並為階段指定角色。唯一機械規則：在 `doer` 階段寫過列的人，不得寫或關閉 `reviewer` 階段（接管後也不行）；做事者只能用交接進入驗收（`append --stage review --handoff-to <驗收者>`）。其餘角色說明只是提示。
 **防竄改範圍：** `check` 驗 ① 雜湊鏈、② `head` 與實際 log 的雜湊／列數（抓出被刪的最後一列）、③ 頂層 `status` 等於最後一列的 `status`、④ 頂層 `agent` 等於 log 推得的持有者。它能抓**意外修改與漂移**；若有人把 log、`head`、`status`、`agent` 一致地改掉，抓不到（不是防惡意）。沒有 `head` 的舊單（0.8.2 以前）略過 ②，下一次追加後補上。
 **關閉工人單：** `close`／`append --status done` 會跑與 `check` 相同的偵測（不做 autofix、不開單），並**一次列出所有拒絕原因**（block 層 drift、缺少的驗收證據、hub 單的 drift key 仍在），每條附 `Fix:`，回傳碼 2。route 層不擋工人單關單。要放棄工作，用 `append --status cancelled`（即使 check 會擋、也不需證據）；`close` 沒有 `--status`。沒有覆寫旗標。

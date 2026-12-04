@@ -71,7 +71,21 @@ The formats belong to Core. The working reference is `examples/ok/packs/demo/1.0
 
 - `stage_id` names a stage; the order of the list is the route. `optional: true` lets the ticket skip it.
 - `evidence`: workspace paths (relative to the workspace folder). A plain string only needs to exist; an object may add a `shape`.
-- `shape` keys: `min_lines` (non-empty lines), `headings` (text each Markdown heading must contain), `patterns` (regexes that must match), `verdict` (`words`, default AGREE/DISAGREE; `min` lines containing one; `items`, each needing a verdict line). Nothing else is accepted (`pack_stages_invalid` routes).
+- `shape` keys: `min_lines` (non-empty lines), `headings` (text each Markdown heading must contain), `patterns` (regexes that must match), `folder`, `verdict`. Nothing else is accepted (`pack_stages_invalid` routes).
+- `folder`: `true` or `{"min_files": N}`. The path must be an existing folder with at least N files (default 1), counted recursively; dot-files do not count. It cannot be combined with file shapes; a file shape on a folder, or `folder` on a file, fails.
+- `verdict`: `words` (default AGREE/DISAGREE), `min` lines containing one, `items` (each needs a verdict line), and the optional key rule: `keys` (list) and/or `keys_from` (an evidence kind, or a JSON file path; its top-level keys are added). With a key rule, only lines of the form `key: AGREE ...` (list markers, backticks and `**` tolerated) count; every key needs one, and a line `other: AGREE` for an undeclared key fails. Lines that merely contain the word (a conclusion paragraph) are ignored. This is still form, not truth: it shows each item was addressed, not that the number was recomputed.
 - `role`: free names; `doer` and `reviewer` have one enforced rule: nobody who wrote a `doer` stage may write or close a `reviewer` stage. Other roles are hints.
 - Method sections: `show` prints the section of `SKILL.md` (or `profile.md`, or the first file in `methods`) whose heading contains the stage id, e.g. `## review`.
-- A worked example: `examples/staged_pack/`.
+- Method sections: as above. Worked examples: `examples/staged_pack/` (fixed paths) and `examples/research_brief/` (generic, kinds).
+
+## Evidence kinds (generic packs)
+
+An evidence entry may name a `kind` instead of (or with) a path: `{ "kind": "brief", "path": "out/brief.md", "shape": {...} }`. `path` is then the default. A kind names one path across the whole pack (no duplicates). The ticket binds kinds to the task's paths: `open W --capability ID --bind brief=out/report.md`, later `append W T --bind kind=path` (accepted on any append, including a `--stage` move, where it applies to the stage being left). The latest binding wins. Bindings are recorded on hashed log rows (field `bind`); `show` lists kind -> path; a kind with neither binding nor default is `not bound` and blocks its stage gate until bound. `verdict.keys_from` may name a kind (e.g. `"metrics"`) and follows its binding. Paths must be relative to the workspace and contain no `..`. A pack that only uses kinds needs no edit per task.
+
+## Review spec (on the ticket, not in the pack)
+
+When a pack declares a `reviewer` stage, the handoff into it may carry a review spec: `append W T --stage review --handoff-to X --spec FILE|JSON`. Keys (a handful, all optional but hinted when missing or empty; write `"none"` when not applicable): `out_dir` (the reviewer's own output folder), `sample` (the spot-check sample or the rule for choosing it), `defs` (definitions and tolerances: units, rounding order, population), `extra_files` (list of paths or `{"path", "what"}` the reviewer must also write; they must exist at close). Stored on the handoff log row (`spec`; the latest one counts) and printed by `show`. A handoff into review without a complete spec prints a hint (never a block).
+
+## Agent registry
+
+The first `--handoff-to NAME` for a name not in `host-index.json` `agents` (or owner/writer_id) adds it and records `agent_registered` on that log row. A name within a small edit distance of a known agent (1, or 2 for names of 8+ characters) also prints a typo warning; it is still registered.

@@ -58,57 +58,31 @@
                 },
                 {
                   "type": "object",
-                  "required": [
-                    "path"
-                  ],
                   "properties": {
                     "path": {
                       "type": "string"
                     },
+                    "kind": {
+                      "type": "string"
+                    },
                     "shape": {
                       "type": "object",
-                      "properties": {
-                        "min_lines": {
-                          "type": "integer"
-                        },
-                        "headings": {
-                          "type": "array",
-                          "items": {
-                            "type": "string"
-                          }
-                        },
-                        "patterns": {
-                          "type": "array",
-                          "items": {
-                            "type": "string"
-                          }
-                        },
-                        "verdict": {
-                          "type": "object",
-                          "properties": {
-                            "words": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            },
-                            "min": {
-                              "type": "integer"
-                            },
-                            "items": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "additionalProperties": false
-                        }
-                      },
-                      "additionalProperties": false
+                      "description": "keys: min_lines, headings, patterns, folder, verdict {words,min,items,keys,keys_from}; unknown keys are reported by check as pack_stages_invalid"
                     }
                   },
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "anyOf": [
+                    {
+                      "required": [
+                        "path"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "kind"
+                      ]
+                    }
+                  ]
                 }
               ]
             }

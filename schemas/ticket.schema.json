@@ -185,6 +185,20 @@
           },
           "by_default": {
             "type": "boolean"
+          },
+          "bind": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "evidence kind -> path for this task"
+          },
+          "spec": {
+            "type": "object",
+            "description": "review spec on a handoff row: out_dir, sample, defs, extra_files"
+          },
+          "agent_registered": {
+            "type": "string"
           }
         },
         "additionalProperties": true

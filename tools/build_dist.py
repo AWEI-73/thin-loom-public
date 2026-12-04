@@ -9,7 +9,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".git", "__pycache__", ".venv", ".venv-test", "node_modules"}
 SLIM_TOP = ["README.md", "SKILL.md", "PROTOCOL.md", "PACKS.md", "policy.json", "product.json"]
-SLIM_DIRS = ["hook", "schemas", "examples/ok", "examples/cases/method_pack_ok", "examples/staged_pack"]
+SLIM_DIRS = ["hook", "schemas", "examples/ok", "examples/cases/method_pack_ok", "examples/staged_pack", "examples/research_brief"]
 
 def files(base):
     for p in sorted(base.rglob("*")):
