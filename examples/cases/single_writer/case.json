@@ -1,0 +1,9 @@
+{
+ "expect_exit": 2,
+ "expect_types": {
+  "single_writer_violation": "block"
+ },
+ "expect_clean": false,
+ "args": [],
+ "delete": []
+}

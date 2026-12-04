@@ -1,0 +1,42 @@
+{
+  "$schema": "../../schemas/manifest.schema.json",
+  "domain": "example",
+  "version": 2,
+  "purpose": "A deliberately neutral toy domain. It exists to prove the harness holds no domain knowledge, and to give tests something to bite on.",
+  "vocabulary": {
+    "artifact_roles": [
+      "subject_brief",
+      "work_plan",
+      "need_map",
+      "coverage_report",
+      "deliverable",
+      "verify_report"
+    ],
+    "next_actions": [
+      "gather_needs",
+      "assemble",
+      "run_verify",
+      "hand_over",
+      "await_owner",
+      "halted",
+      "finished"
+    ],
+    "evidence_classes": [
+      "sketch",
+      "provisional",
+      "released"
+    ]
+  },
+  "write_gates": {
+    "deliverable": [
+      "gate.deliverable_has_body"
+    ]
+  },
+  "immutable_roles": [
+    "deliverable"
+  ],
+  "evidence_class_required": [
+    "deliverable"
+  ],
+  "role_authority": {}
+}

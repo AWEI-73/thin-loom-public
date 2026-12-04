@@ -1,0 +1,29 @@
+{
+ "id": "t-0001",
+ "status": "in_progress",
+ "zone": "worker",
+ "owner": "owner-a",
+ "agent": "agent-a",
+ "log": [
+  {
+   "by": "owner-a",
+   "status": "open",
+   "note": "open the ticket",
+   "prev": null,
+   "hash": "15c9c0f5d1e741afe197c381b48e414450acdcf69752ee517da1859d1069bd19"
+  },
+  {
+   "by": "agent-a",
+   "status": "in_progress",
+   "note": "started",
+   "prev": "15c9c0f5d1e741afe197c381b48e414450acdcf69752ee517da1859d1069bd19",
+   "hash": "c45864f338170ae7bfdeb4be26b2eaf1d081a46904a5ab1b0d94c5d7597ff077"
+  }
+ ],
+ "contract": {
+  "packId": "demo",
+  "version": "1.0.0",
+  "capability_id": "cap.example.coverage.v1"
+ },
+ "artifacts": []
+}

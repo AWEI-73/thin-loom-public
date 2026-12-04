@@ -1,0 +1,21 @@
+{
+ "owner": "owner-a",
+ "writer_id": "agent-a",
+ "state_root": "tasks",
+ "capabilities": {
+  "cap.example.outline.v1": {
+   "domain": "packs/demo/1.0.0/domain",
+   "capability_id": "cap.example.outline.v1"
+  },
+  "note": {
+   "domain": "packs/note/1.0.0",
+   "capability_id": "note",
+   "kind": "method"
+  },
+  "note@1.1.0": {
+   "domain": "packs/note/1.1.0",
+   "capability_id": "note",
+   "kind": "method"
+  }
+ }
+}

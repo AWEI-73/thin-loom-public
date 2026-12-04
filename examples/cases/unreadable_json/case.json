@@ -1,0 +1,9 @@
+{
+ "expect_exit": 2,
+ "expect_types": {
+  "unreadable_json": "block"
+ },
+ "expect_clean": false,
+ "args": [],
+ "delete": []
+}

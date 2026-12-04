@@ -1,0 +1,163 @@
+[
+ {
+  "node_id": "intake",
+  "owner": "owner",
+  "required_inputs": [],
+  "outputs": [
+   {
+    "role": "subject_brief",
+    "must": [
+     {
+      "claim_id": "names_a_topic",
+      "gate": "gate.brief_present"
+     }
+    ]
+   }
+  ],
+  "gates": [
+   "gate.brief_present"
+  ],
+  "next_actions": [
+   "gather_needs",
+   "await_owner"
+  ],
+  "forbidden_writes": [
+   "deliverable",
+   "verify_report"
+  ],
+  "return_to": [
+   "ghost"
+  ]
+ },
+ {
+  "node_id": "design",
+  "owner": "planner",
+  "required_inputs": [
+   "subject_brief"
+  ],
+  "outputs": [
+   {
+    "role": "work_plan",
+    "must": [
+     {
+      "claim_id": "has_ordered_steps",
+      "gate": "gate.plan_has_steps"
+     }
+    ]
+   },
+   {
+    "role": "need_map",
+    "must": [
+     {
+      "claim_id": "lists_at_least_one_need",
+      "gate": "gate.needs_identified"
+     }
+    ]
+   }
+  ],
+  "gates": [
+   "gate.plan_has_steps"
+  ],
+  "next_actions": [
+   "gather_needs"
+  ],
+  "forbidden_writes": [
+   "deliverable",
+   "subject_brief"
+  ],
+  "return_to": []
+ },
+ {
+  "node_id": "sourcing",
+  "owner": "sourcer",
+  "required_inputs": [
+   "need_map"
+  ],
+  "outputs": [
+   {
+    "role": "coverage_report",
+    "must": [
+     {
+      "claim_id": "every_need_met_or_waived",
+      "gate": "gate.coverage_ready"
+     }
+    ]
+   }
+  ],
+  "gates": [
+   "gate.coverage_ready"
+  ],
+  "next_actions": [
+   "assemble",
+   "halted"
+  ],
+  "forbidden_writes": [
+   "work_plan",
+   "deliverable"
+  ],
+  "return_to": []
+ },
+ {
+  "node_id": "assembly",
+  "owner": "assembler",
+  "required_inputs": [
+   "work_plan",
+   "coverage_report"
+  ],
+  "outputs": [
+   {
+    "role": "deliverable",
+    "must": [
+     {
+      "claim_id": "has_a_body",
+      "gate": "gate.deliverable_has_body"
+     }
+    ]
+   }
+  ],
+  "gates": [
+   "gate.deliverable_has_body"
+  ],
+  "next_actions": [
+   "run_verify"
+  ],
+  "forbidden_writes": [
+   "subject_brief",
+   "work_plan",
+   "need_map"
+  ],
+  "return_to": []
+ },
+ {
+  "node_id": "verification",
+  "owner": "verifier",
+  "required_inputs": [
+   "deliverable"
+  ],
+  "outputs": [
+   {
+    "role": "verify_report",
+    "must": [
+     {
+      "claim_id": "records_a_verdict",
+      "gate": "gate.report_has_verdict"
+     }
+    ]
+   }
+  ],
+  "gates": [
+   "gate.deliverable_has_body"
+  ],
+  "next_actions": [
+   "hand_over",
+   "await_owner"
+  ],
+  "forbidden_writes": [
+   "deliverable",
+   "work_plan"
+  ],
+  "return_to": [
+   "assembly"
+  ]
+ }
+]

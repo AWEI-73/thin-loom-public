@@ -1,0 +1,27 @@
+[
+  {
+    "pitfall_id": "pf.node.assembly.001",
+    "bound_to": { "kind": "node", "id": "assembly" },
+    "lesson": "Assembling from a coverage report older than the current work plan produces a deliverable that satisfies nothing. Re-read coverage after any plan change.",
+    "stage": 1,
+    "source": "owner",
+    "created_at": "2026-07-28T00:00:00+00:00"
+  },
+  {
+    "pitfall_id": "pf.artifact_role.deliverable.001",
+    "bound_to": { "kind": "artifact_role", "id": "deliverable" },
+    "lesson": "An empty deliverable used to pass silently.",
+    "stage": 2,
+    "gate": "gate.deliverable_has_body",
+    "source": "uncovered_intervention",
+    "created_at": "2026-07-28T00:00:00+00:00"
+  },
+  {
+    "pitfall_id": "pf.capability.cap-example-outline-v1.001",
+    "bound_to": { "kind": "capability", "id": "cap.example.outline.v1" },
+    "lesson": "Outlining before the brief names an audience yields a plan nobody can reject, which reads as agreement.",
+    "stage": 1,
+    "source": "owner",
+    "created_at": "2026-07-28T00:00:00+00:00"
+  }
+]

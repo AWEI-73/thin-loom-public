@@ -1,0 +1,9 @@
+{
+ "expect_exit": 0,
+ "expect_types": {
+  "pack_recommended": "info"
+ },
+ "expect_clean": false,
+ "args": [],
+ "delete": []
+}

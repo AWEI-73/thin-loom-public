@@ -1,0 +1,12 @@
+{
+ "expect_exit": 2,
+ "expect_types": {
+  "bom_domain_json": "autofix",
+  "domain_invalid": "block"
+ },
+ "expect_clean": false,
+ "args": [
+  "--no-fix"
+ ],
+ "delete": []
+}

@@ -1,0 +1,178 @@
+{
+ "_note": "Default drift-type mapping. Override tiers/hints, or add `waive` (list of drift keys 'type|target'), in the workspace file policy.json. Tiers: autofix, route, block, info.",
+ "tiers": {
+  "bom_json": {
+   "tier": "autofix",
+   "responsible": {
+    "zone": "skill"
+   }
+  },
+  "bom_domain_json": {
+   "tier": "autofix",
+   "responsible": {
+    "zone": "skill"
+   }
+  },
+  "duplicate_registration": {
+   "tier": "autofix",
+   "responsible": {
+    "zone": "owner"
+   }
+  },
+  "dangling_registration": {
+   "tier": "route",
+   "responsible": {
+    "zone": "owner"
+   }
+  },
+  "unregistered_pack": {
+   "tier": "route",
+   "responsible": {
+    "zone": "skill"
+   }
+  },
+  "registered_id_not_in_catalog": {
+   "tier": "route",
+   "responsible": {
+    "zone": "owner"
+   }
+  },
+  "module_direct_edge": {
+   "tier": "route",
+   "responsible": {
+    "zone": "skill"
+   }
+  },
+  "cycle": {
+   "tier": "route",
+   "responsible": {
+    "zone": "skill"
+   }
+  },
+  "high_junction": {
+   "tier": "route",
+   "responsible": {
+    "zone": "skill"
+   }
+  },
+  "topology_changed": {
+   "tier": "route",
+   "responsible": {
+    "zone": "skill"
+   }
+  },
+  "maintain_finding": {
+   "tier": "route",
+   "responsible": {
+    "zone": "skill"
+   }
+  },
+  "core_out_of_range": {
+   "tier": "route",
+   "responsible": {
+    "zone": "owner"
+   }
+  },
+  "pack_recommended": {
+   "tier": "info",
+   "responsible": {
+    "zone": "skill"
+   }
+  },
+  "core_too_old": {
+   "tier": "info",
+   "responsible": {
+    "zone": "owner"
+   }
+  },
+  "domain_invalid": {
+   "tier": "block"
+  },
+  "stale_or_dead_ref": {
+   "tier": "block"
+  },
+  "dangling_edge": {
+   "tier": "block"
+  },
+  "misrouted_path": {
+   "tier": "block"
+  },
+  "ticket_unknown_contract": {
+   "tier": "block"
+  },
+  "ticket_schema": {
+   "tier": "block"
+  },
+  "pack_schema": {
+   "tier": "block"
+  },
+  "registry_schema": {
+   "tier": "block"
+  },
+  "unreadable_json": {
+   "tier": "block"
+  },
+  "log_tampered": {
+   "tier": "block"
+  },
+  "single_writer_violation": {
+   "tier": "block"
+  },
+  "close_with_open_drift": {
+   "tier": "block"
+  },
+  "core_missing": {
+   "tier": "block"
+  },
+  "graph_gap": {
+   "tier": "route",
+   "responsible": {
+    "zone": "skill"
+   }
+  },
+  "capability_mismatch": {
+   "tier": "route",
+   "responsible": {
+    "zone": "skill"
+   }
+  },
+  "pack_file_missing": {
+   "tier": "route",
+   "responsible": {
+    "zone": "skill"
+   }
+  }
+ },
+ "hints": {
+  "bom_json": "autofix strips the BOM; rerun check.",
+  "bom_domain_json": "autofix strips the BOM; rerun check.",
+  "duplicate_registration": "autofix drops the later duplicate key.",
+  "dangling_registration": "point the host-index entry at an existing folder, or delete the entry (install again if the pack is missing).",
+  "unregistered_pack": "register it: python hook install WORKSPACE <pack folder>, or delete packs/<id>/<version> if it is a leftover.",
+  "registered_id_not_in_catalog": "fix capability_id in host-index.json so it matches a capability in the domain's capabilities.json, or remove the entry.",
+  "module_direct_edge": "remove the reference to the other pack from this pack's method files; coordinate through the protocol instead.",
+  "cycle": "break the pack-to-pack reference cycle; packs must not depend on each other.",
+  "high_junction": "reduce references so this pack is not a hub for 3 or more packs.",
+  "topology_changed": "the newer version dropped nodes the older one had; restore them, or if intended add this drift key to `waive` in the workspace policy.json.",
+  "maintain_finding": "read the finding with: python -m harness maintain <domain>; fix the domain records.",
+  "core_out_of_range": "install a Core version inside the range in product.json, or pass --core PATH to one.",
+  "graph_gap": "the domain graph has no entry node and no declared external input, or has an input no node produces and no capability lists in its `inputs` (capabilities.json); add the producing node, list the input under the capability's `inputs`, or (if intended) add this drift key to `waive` in the workspace policy.json.",
+  "capability_mismatch": "make the pack's root capability file and the registered/Core capability ids agree (see detail).",
+  "pack_file_missing": "restore the listed file in the pack, or remove it from pack.json files/methods in a new pack version.",
+  "domain_invalid": "run: python -m harness validate <domain>, fix what it refuses.",
+  "stale_or_dead_ref": "fix the method_ref/entrypoint or node binding named in: python -m harness maintain <domain>.",
+  "dangling_edge": "fix the return_to / artifact path so it points to something that exists.",
+  "misrouted_path": "register the ticket's capability_id for that pack version (python hook install), or open the ticket against a registered contract.",
+  "ticket_unknown_contract": "the ticket points at a pack/version that is not installed; install it or open a new ticket.",
+  "ticket_schema": "fix the ticket to match schemas/ticket.schema.json (never edit log rows).",
+  "pack_schema": "add the missing field to pack.json in a new pack version (packId and version are required).",
+  "registry_schema": "fix host-index.json to match schemas/host-index.schema.json.",
+  "unreadable_json": "the file is not valid JSON; restore it.",
+  "log_tampered": "a ticket log row was changed or removed; restore the ticket from a copy.",
+  "single_writer_violation": "only ticket.agent may write; hand off first (python hook claim / append --handoff-to).",
+  "close_with_open_drift": "fix the block-level drift on the contract pack, then close.",
+  "core_missing": "set CORE_PATH or pass --core PATH to the folder that contains the harness package.",
+  "pack_recommended": "optional: add minimumCoreVersion and files to pack.json in the next pack version.",
+  "core_too_old": "optional: use a newer Core, or lower minimumCoreVersion in the next pack version."
+ }
+}

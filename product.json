@@ -1,0 +1,9 @@
+{
+  "NAME": "thin-loom",
+  "_note": "Placeholder product name. This is the ONLY place the name lives; rename it here and nowhere else.",
+  "version": "0.8.2",
+  "core": {
+    "package": "harness",
+    "range": ">=0.3.5,<0.4.0"
+  }
+}

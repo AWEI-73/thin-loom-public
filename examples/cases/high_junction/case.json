@@ -1,0 +1,10 @@
+{
+ "expect_exit": 4,
+ "expect_types": {
+  "high_junction": "route",
+  "module_direct_edge": "route"
+ },
+ "expect_clean": false,
+ "args": [],
+ "delete": []
+}

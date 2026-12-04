@@ -1,0 +1,9 @@
+{
+ "packId": "demo",
+ "version": "1.0.0",
+ "minimumCoreVersion": "9.0.0",
+ "files": [
+  "SKILL.md",
+  "pack.json"
+ ]
+}

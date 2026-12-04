@@ -1,0 +1,13 @@
+{
+ "expect_exit": 2,
+ "expect_types": {
+  "stale_or_dead_ref": "block",
+  "close_with_open_drift": "block"
+ },
+ "expect_clean": false,
+ "args": [
+  "--close",
+  "t-0001"
+ ],
+ "delete": []
+}

@@ -1,0 +1,93 @@
+[
+ {
+  "capability_id": "cap.example.consistency.v1",
+  "nodes": [],
+  "when": "any product is about to be written anywhere in the domain",
+  "inputs": [],
+  "outputs": [],
+  "stop_if": "two artifacts disagree about the same fact",
+  "execution_class": "deterministic",
+  "maturity": "certified",
+  "role": "adapter"
+ },
+ {
+  "capability_id": "cap.example.outline.v1",
+  "nodes": [
+   "design"
+  ],
+  "when": "a subject brief exists and no work plan has been written yet",
+  "inputs": [
+   "subject_brief"
+  ],
+  "outputs": [
+   "work_plan"
+  ],
+  "stop_if": "the brief names an outcome the plan cannot express",
+  "execution_class": "hybrid",
+  "maturity": "experimental",
+  "role": "operation",
+  "method_ref": "references/gone.md"
+ },
+ {
+  "capability_id": "cap.example.coverage.v1",
+  "node": "sourcing",
+  "when": "a need map exists",
+  "inputs": [
+   "need_map"
+  ],
+  "outputs": [
+   "coverage_report"
+  ],
+  "stop_if": "any need has no candidate and no waiver",
+  "execution_class": "hybrid",
+  "maturity": "bounded",
+  "role": "gate"
+ },
+ {
+  "capability_id": "cap.example.checksum.v1",
+  "node": "assembly",
+  "when": "a deliverable has been produced",
+  "inputs": [
+   "deliverable"
+  ],
+  "outputs": [
+   "deliverable"
+  ],
+  "stop_if": "the deliverable is empty",
+  "execution_class": "deterministic",
+  "maturity": "certified",
+  "role": "adapter"
+ },
+ {
+  "capability_id": "cap.example.critique.v1",
+  "node": "verification",
+  "when": "a deliverable is ready for review",
+  "inputs": [
+   "deliverable"
+  ],
+  "outputs": [
+   "verify_report"
+  ],
+  "stop_if": "the deliverable cannot be bound to a work plan",
+  "execution_class": "hybrid",
+  "maturity": "certified",
+  "role": "review"
+ },
+ {
+  "capability_id": "cap.example.legacyfix.v1",
+  "node": "assembly",
+  "when": "never; retained to show the retirement record shape",
+  "inputs": [],
+  "outputs": [],
+  "stop_if": "always",
+  "execution_class": "deterministic",
+  "maturity": "legacy",
+  "role": "adapter",
+  "retired": {
+   "outcome": "legacy_read_only",
+   "replacement": "cap.example.checksum.v1",
+   "live_consumer": null,
+   "approved_by": "owner"
+  }
+ }
+]

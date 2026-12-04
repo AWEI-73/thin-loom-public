@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""Run every example through the hook and assert expected severities, hub routing, autofix, and portable path checks.
+usage: [CORE_PATH=/dir/containing/harness] python tests/run_examples.py [--dump DIR]
+exit 0 = all pass. Requires the test-only package jsonschema (pip install jsonschema)."""
+import json, os, shutil, subprocess, sys, tempfile, hashlib
+from pathlib import Path
+os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+EX = ROOT / "examples"
+if os.environ.get("CORE_PATH"): sys.path.insert(0, os.environ["CORE_PATH"])
+try:
+    import harness, harness._version as _v
+except ImportError:
+    print("SKIP: Core package `harness` not importable; install it or set CORE_PATH"); sys.exit(3)
+try:
+    import jsonschema
+except ImportError:
+    print("FAIL: test-only dependency jsonschema is missing; pip install jsonschema"); sys.exit(3)
+PRODUCT = json.loads((ROOT / "product.json").read_text("utf-8"))
+FAILS, N = [], [0]
+
+def ok(cond, label, extra=""):
+    N[0] += 1
+    if not cond: FAILS.append(label)
+    print(("  PASS  " if cond else "  FAIL  ") + label + ("  " + extra if extra and not cond else ""))
+
+def materialize(case, dest):
+    shutil.copytree(EX / "ok", dest)
+    if case:
+        spec = json.loads((EX / "cases" / case / "case.json").read_text("utf-8"))
+        for rel in spec["delete"]:
+            p = dest / rel
+            if p.is_dir(): shutil.rmtree(p)
+            elif p.exists(): p.unlink()
+        src = EX / "cases" / case / "files"
+        if src.exists():
+            for f in src.rglob("*"):
+                if f.is_file():
+                    (dest / f.relative_to(src)).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(f, dest / f.relative_to(src))
+        return spec
+
+def hook(*args, env=None, root=ROOT, cwd=None):
+    e = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(env or {})}
+    p = subprocess.run([sys.executable, str(root / "hook"), *args], capture_output=True, text=True, encoding="utf-8", errors="replace", env=e, cwd=cwd)
+    try: j = json.loads(p.stdout)
+    except ValueError: j = None
+    return p.returncode, j, (p.stderr or "").strip()
+
+def tree(d):
+    return {str(p.relative_to(d)): p.read_bytes() for p in sorted(Path(d).rglob("*")) if p.is_file()}
+
+def hub_tickets(w):
+    out = []
+    if not (w / "hub").exists(): return out
+    for p in sorted((w / "hub").glob("*.json")):
+        if p.name.startswith("_"): continue
+        out.append(json.loads(p.read_text("utf-8")))
+    return out
+
+def main():
+    dump = Path(sys.argv[sys.argv.index("--dump") + 1]) if "--dump" in sys.argv else None
+    print("Core %s (%s); range %s; python %s" % (_v.__version__, Path(harness.__file__).parent, PRODUCT["core"]["range"], sys.version.split()[0]))
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        print("[examples]")
+        materialize(None, td / "ok")
+        rc, j, err = hook("check", str(td / "ok"), "--no-append")
+        ok(rc == 0 and j and j["drift"] == [], "ok: exit 0, no drift", "%s %s" % (rc, j and j["drift"]))
+        for case in sorted(p.name for p in (EX / "cases").iterdir()):
+            spec = materialize(case, td / case)
+            if dump: shutil.copytree(td / case, dump / case)
+            args = list(spec["args"])
+            if "--no-append" not in args: args.append("--no-append")
+            rc, j, err = hook("check", str(td / case), *args)
+            got = {d["type"]: d["severity"] for d in (j or {"drift": []})["drift"]}
+            miss = {t: s for t, s in spec["expect_types"].items() if got.get(t) != s}
+            if spec.get("expect_clean") and (j or {}).get("drift"): miss["unexpected_drift"] = [d["type"] for d in j["drift"]]
+            ok(rc == spec["expect_exit"] and not miss, "%-24s exit %d, %s" % (case, spec["expect_exit"], spec["expect_types"]), "got exit %s types %s %s" % (rc, got, err))
+
+        print("[autofix: apply, idempotent, reversible journal, --no-fix, unique remap]")
+        for name, typ in (("duplicate_registration", "duplicate_registration"), ("bom_json", "bom_json"), ("bom_domain_json", "bom_domain_json")):
+            w = td / ("fix-" + name); materialize(name, w)
+            before = tree(w)
+            rc1, j1, err = hook("check", str(w), "--no-append")  # apply fix, no hub
+            rc2, j2, _ = hook("check", str(w), "--no-append")
+            types2 = {d["type"] for d in (j2 or {"drift": []})["drift"]}
+            journal = w / "hub" / "_autofix.json"
+            ok(rc1 == 0 and typ not in {d["type"] for d in (j1 or {"drift": []})["drift"]}, "autofix %s: first run clears it (exit 0)" % name, "exit %s drift %s %s" % (rc1, j1 and j1.get("drift"), err))
+            ok(rc2 == 0 and typ not in types2 and journal.exists() and len(json.loads(journal.read_text())["log"]) >= 1, "autofix %s: second run stays clean; journal kept" % name, "exit %s types %s" % (rc2, types2))
+            # journal must not grow on a clean rerun
+            n1 = len(json.loads(journal.read_text())["log"])
+            hook("check", str(w), "--no-append")
+            n2 = len(json.loads(journal.read_text())["log"])
+            ok(n1 == n2, "autofix %s: journal is idempotent" % name, "%s vs %s" % (n1, n2))
+            # --no-fix leaves the file as the overlay
+            w2 = td / ("nofix-" + name); materialize(name, w2); raw_before = tree(w2)
+            hook("check", str(w2), "--no-fix", "--no-append")
+            # overlay files should be unchanged (BOM still there / dups still there)
+            changed = [k for k in raw_before if raw_before[k] != tree(w2).get(k)]
+            ok(not changed, "autofix %s: --no-fix does not rewrite files" % name, str(changed))
+        # unique remap
+        w = td / "remap"; materialize(None, w)
+        idx = json.loads((w / "host-index.json").read_text())
+        idx["capabilities"]["cap.example.outline.v1"]["domain"] = "packs/demo/1.0.0/wrong-place"
+        (w / "host-index.json").write_text(json.dumps(idx, indent=1) + "\n")
+        rc, j, err = hook("check", str(w), "--no-append")
+        idx2 = json.loads((w / "host-index.json").read_text())
+        ok(rc == 0 and idx2["capabilities"]["cap.example.outline.v1"]["domain"].replace("\\", "/") == "packs/demo/1.0.0/domain",
+           "unique remap: dangling path rewritten to the only catalog hit", "exit %s domain %s %s" % (rc, idx2["capabilities"]["cap.example.outline.v1"]["domain"], err))
+
+        print("[hub: create, dedup, acceptance gate, close, escalation]")
+        w = td / "hub1"; materialize("unregistered_pack", w)
+        rc, j, err = hook("check", str(w))
+        hs = hub_tickets(w)
+        ok(rc == 4 and len(hs) == 1 and hs[0]["zone"] == "hub" and hs[0]["drift"]["acceptance"] and hs[0]["drift"]["attempts"] == 0 and hs[0]["responsible"].get("zone"),
+           "route opens one hub ticket with evidence, responsible, acceptance", "exit %s n=%s %s %s" % (rc, len(hs), hs[:1], err))
+        hid, key = hs[0]["id"], hs[0]["drift"]["key"]
+        hook("check", str(w))
+        ok(len(hub_tickets(w)) == 1 and hub_tickets(w)[0]["id"] == hid and len(hub_tickets(w)[0]["log"]) == len(hs[0]["log"]),
+           "rerun dedups: same ticket, no extra log row")
+        # close without fixing must fail
+        rc, _, err = hook("append", str(w), hid, "--by", "hook:route", "--status", "done", "--note", "premature")
+        ok(rc == 2 and json.loads((w / "hub" / (hid + ".json")).read_text())["status"] == "open",
+           "acceptance gates close: refused while the drift key is present", err)
+        # claim then fix then close
+        rc, _, err = hook("append", str(w), hid, "--by", "hook:route", "--note", "claim", "--handoff-to", "agent-a")
+        ok(rc == 0, "skill claims the hub ticket via handoff", err)
+        shutil.rmtree(w / "packs" / "spare")  # fix: remove the unregistered pack
+        rc, _, err = hook("append", str(w), hid, "--by", "agent-a", "--status", "done", "--note", "removed spare")
+        ok(rc == 0 and json.loads((w / "hub" / (hid + ".json")).read_text())["status"] == "done",
+           "close succeeds after the key is absent", err)
+        # reappear once
+        shutil.copytree(EX / "cases" / "unregistered_pack" / "files" / "packs" / "spare", w / "packs" / "spare")
+        rc, _, _ = hook("check", str(w))
+        t = hub_tickets(w)[0]
+        ok(rc == 4 and t["id"] == hid and t["status"] == "open" and t["zone"] == "hub" and t["drift"]["attempts"] == 1,
+           "reappearance after 1 close: reopened on hub, attempts=1", "zone=%s attempts=%s" % (t.get("zone"), t.get("drift", {}).get("attempts")))
+        shutil.rmtree(w / "packs" / "spare")
+        hook("append", str(w), hid, "--by", "hook:route", "--status", "done", "--note", "fixed again")
+        # reappear second time after 2 closes → escalate
+        shutil.copytree(EX / "cases" / "unregistered_pack" / "files" / "packs" / "spare", w / "packs" / "spare")
+        rc, _, _ = hook("check", str(w))
+        t = hub_tickets(w)[0]
+        ok(rc == 4 and t["zone"] == "owner" and t["drift"]["attempts"] == 2,
+           "after 2 closed attempts, zone becomes owner (not re-dispatched)", "zone=%s attempts=%s" % (t.get("zone"), t.get("drift", {}).get("attempts")))
+
+        print("[ticket CLI: single writer, handoff, close]")
+        w = td / "cli"; materialize(None, w)
+        A = lambda *a: hook("append", str(w), "t-0001", *a)[0]
+        ok(A("--by", "agent-b", "--note", "x") == 2, "non-writer append is refused")
+        ok(A("--by", "agent-a", "--note", "handing over", "--handoff-to", "agent-b") == 0, "handoff: log row first, then agent changes")
+        ok(A("--by", "agent-a", "--note", "late write") == 2, "previous writer is refused after handoff")
+        ok(A("--by", "agent-b", "--note", "mine now") == 0 and hook("check", str(w), "--no-append")[0] == 0, "new writer appends; hook stays clean")
+        ok(A("--by", "agent-b", "--status", "done", "--note", "closing") == 0, "clean close allowed")
+        s = td / "stale"; materialize("stale_ref", s)
+        ok(hook("append", str(s), "t-0001", "--by", "agent-a", "--status", "done", "--note", "c")[0] == 2 and json.loads((s / "tickets/t-0001.json").read_text())["status"] == "in_progress",
+           "close with block-level drift is refused, status unchanged")
+
+        print("[append-only hook rows, dedup, one-shot]")
+        before = json.loads((s / "tickets/t-0001.json").read_text())
+        rc, _, _ = hook("check", str(s)); after = json.loads((s / "tickets/t-0001.json").read_text())
+        ok(rc == 2 and len(after["log"]) == len(before["log"]) + 1 and after["log"][:len(before["log"])] == before["log"] and after["log"][-1]["by"] == "hook:drift",
+           "hook appends one row; earlier rows byte-identical")
+        hook("check", str(s)); ok(len(json.loads((s / "tickets/t-0001.json").read_text())["log"]) == len(after["log"]), "same drift is not appended twice")
+        c = td / "ro"; materialize("stale_ref", c); t1 = tree(c); hook("check", str(c), "--no-append"); ok(tree(c) == t1, "--no-append leaves the workspace byte-identical")
+        ps = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+        ok("drift_hook" not in ps and "-m harness" not in ps, "no lingering processes (one-shot)")
+
+        print("[platform: encodings, backslash, CRLF, long path, case collision]")
+        e = td / "enc"; materialize("stale_ref", e)
+        f = e / "packs/demo/1.0.0/domain/capabilities.json"
+        f.write_text(f.read_text("utf-8").replace("references/gone.md", "references/缺.md"), "utf-8")
+        for enc in ("utf-8", "cp1252", "ascii", "cp950"):
+            rc, j, err = hook("check", str(e), "--no-append", env={"PYTHONIOENCODING": enc})
+            ok(rc == 2 and j and "stale_or_dead_ref" in {d["type"] for d in j["drift"]}, "non-ASCII path, hook stdio=%s" % enc, err)
+        sp = td / "dir with space 目錄"; materialize(None, sp)
+        ok(hook("check", str(sp), "--no-append")[0] == 0, "workspace path with spaces and CJK")
+        # backslash refs in host-index
+        bx = td / "backslash"; materialize(None, bx)
+        idx = json.loads((bx / "host-index.json").read_text())
+        idx["capabilities"]["cap.example.outline.v1"]["domain"] = "packs\\demo\\1.0.0\\domain"
+        (bx / "host-index.json").write_text(json.dumps(idx, indent=1) + "\n")
+        rc, j, err = hook("check", str(bx), "--no-append")
+        ok(rc == 0 and j and j["drift"] == [], "backslash domain path is normalized and resolves", "exit %s %s %s" % (rc, j and j["drift"], err))
+        # CRLF
+        cr = td / "crlf"; materialize(None, cr)
+        p = cr / "host-index.json"; p.write_bytes(p.read_text("utf-8").replace("\n", "\r\n").encode("utf-8"))
+        ok(hook("check", str(cr), "--no-append")[0] == 0, "CRLF JSON is accepted")
+        # long path (>260, Windows MAX_PATH)
+        long_root = td / ("L" * 80) / ("M" * 80) / ("N" * 80)
+        long_root.mkdir(parents=True)
+        materialize(None, long_root / "ws")
+        rc, j, err = hook("check", str(long_root / "ws"), "--no-append")
+        ok(rc == 0, "workspace under a >260-char path", "exit %s %s pathlen=%s" % (rc, err, len(str(long_root / "ws"))))
+        # case-sensitive: Demo vs demo are distinct (LCD); wrong-case ref is dangling, not silently merged
+        cs = td / "case"; materialize(None, cs)
+        shutil.copytree(cs / "packs/demo", cs / "packs/Demo")
+        (cs / "packs/Demo/1.0.0/pack.json").write_text(json.dumps({"packId": "Demo", "version": "1.0.0", "minimumCoreVersion": "0.3.5", "files": []}, indent=1) + "\n")
+        rc, j, err = hook("check", str(cs), "--no-append")
+        types = {d["type"] for d in (j or {"drift": []})["drift"]}
+        ok(rc == 4 and "unregistered_pack" in types, "case-distinct packs are not merged (Demo vs demo)", "exit %s %s" % (rc, types))
+
+        print("[lcd: cwd elsewhere, no bytecode, no writes outside the workspace]")
+        lcd_home = td / "lcd-home"; lcd_home.mkdir(); canary = lcd_home / "canary"; canary.write_text("untouched")
+        elsewhere = td / "elsewhere"; elsewhere.mkdir()
+        ws = td / "lcd-ws"; materialize("stale_ref", ws)
+        before_prod = {p: p.stat().st_mtime_ns for p in ROOT.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+        rc, j, err = hook("check", str(ws), "--no-append", env={"PYTHONDONTWRITEBYTECODE": "1", "HOME": str(lcd_home)}, cwd=str(elsewhere))
+        ok(rc == 2, "lcd: hook works with cwd outside the workspace", err)
+        ok(canary.read_text() == "untouched" and list(lcd_home.rglob("*")) == [canary], "lcd: no writes under HOME")
+        # no new files under the product tree (except maybe nothing)
+        new_prod = [str(p.relative_to(ROOT)) for p in ROOT.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p not in before_prod]
+        pyc = [str(p.relative_to(ROOT)) for p in ROOT.rglob("__pycache__") if "hook" in p.parts or "tests" in p.parts]
+        # hook sets dont_write_bytecode; still flag unexpected new product files
+        ok(not new_prod, "lcd: no new files under the product dir", str(new_prod))
+
+        print("[core in-process vs subprocess fallback]")
+        w = td / "via"; materialize("stale_ref", w)
+        r1, j1, _ = hook("check", str(w), "--no-append")
+        r2, j2, err = hook("check", str(w), "--no-append", "--subprocess")
+        t1 = {d["type"] for d in (j1 or {"drift": []})["drift"]}
+        t2 = {d["type"] for d in (j2 or {"drift": []})["drift"]}
+        ok(r1 == r2 == 2 and t1 == t2, "in-process and subprocess agree on stale_ref", "in=%s %s sub=%s %s %s" % (r1, t1, r2, t2, err))
+
+        print("[policy override]")
+        w = td / "pol"; materialize("unregistered_pack", w)
+        (w / "policy.json").write_text(json.dumps({"tiers": {"unregistered_pack": {"tier": "route", "responsible": {"zone": "owner", "skill": "overridden"}}}}) + "\n")
+        hook("check", str(w))
+        hs = hub_tickets(w)
+        ok(hs and hs[0]["responsible"].get("skill") == "overridden" and hs[0]["responsible"].get("zone") == "owner",
+           "in-zone policy.json overrides responsible", str(hs[0]["responsible"] if hs else None))
+
+
+        print("[usability: a first-time agent using only the CLI, from an empty folder]")
+        fw = td / "fresh"; elsewhere2 = td / "somewhere-else"; elsewhere2.mkdir()
+        step = lambda *a, **k: hook(*a, cwd=str(elsewhere2), **k)
+        ok(step("init", str(fw), "--owner", "owner-a", "--agent", "agent-a")[0] == 0 and (fw / "host-index.json").exists() and (fw / "hub").is_dir(), "init: creates an empty workspace in one command")
+        ok(step("init", str(fw))[0] == 0, "init: running it again is harmless")
+        rc, j, err = step("install", str(fw), str(EX / "ok/packs/demo/1.0.0"))
+        ok(rc == 0 and j["kind"] == "core" and "cap.example.outline.v1" in j["registered"], "install: copies the pack and registers every Core capability", err)
+        rc, j, err = step("install", str(fw), str(EX / "ok/packs/demo/1.0.0"))
+        ok(rc == 3 and "Fix:" in err, "install twice: refused with a fix hint", err)
+        rc, j, err = step("open", str(fw), "--capability", "cap.example.outline.v1")
+        ok(rc == 0 and j["id"] == "t-0001" and j["agent"] == "agent-a", "open: one command, ids and identities come from host-index.json", err)
+        rc, j, err = step("open", str(fw), "--capability", "cap.nope.v1")
+        ok(rc == 3 and "Fix:" in err and "install" in err, "open an unregistered capability: refused, names the fix", err)
+        rc, j, err = step("check", str(fw))
+        ok(rc == 0 and "PASS" in err, "check: exit 0 with a human-readable PASS line on stderr and JSON on stdout", err)
+        shutil.copytree(EX / "cases/unregistered_pack/files/packs/spare", fw / "packs/spare")
+        rc, j, err = step("check", str(fw))
+        ok(rc == 4 and "ROUTED" in err and "hub ticket hub-" in err and "fix:" in err, "check with drift: exit 4, human summary names the hub ticket and the fix", err)
+        hid = j["hub"][0]["id"]
+        rc, out_, err = (lambda p: (p.returncode, p.stdout, p.stderr))(subprocess.run([sys.executable, str(ROOT / "hook"), "status", str(fw)], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, cwd=str(elsewhere2)))
+        ok(rc == 0 and hid in out_ and "claim:" in out_ and "to do:" in out_, "status: lists the open hub ticket with responsible, what to do, and the exact claim command", out_)
+        ok(step("close", str(fw), hid, "--by", "agent-a")[0] == 2, "close a hub ticket before fixing: refused (acceptance)")
+        ok(step("claim", str(fw), hid, "--by", "agent-a")[0] == 0 and json.loads((fw / "hub" / (hid + ".json")).read_text())["agent"] == "agent-a", "claim: one command takes over a hub ticket")
+        rc, j, err = step("close", str(fw), hid)
+        ok(rc == 2 and "Fix:" in err and "still present" in err, "close refused: message says why and how to fix", err)
+        shutil.rmtree(fw / "packs/spare")
+        rc, j, err = step("close", str(fw), hid)
+        ok(rc == 0, "close: succeeds after the drift key is gone", err)
+        ok(step("close", str(fw), "t-0001")[0] == 0 and step("check", str(fw))[0] == 0, "close the worker ticket; check is clean")
+        rc, j, err = step("append", str(fw), "nope", "--by", "x")
+        ok(rc == 3 and "Known:" in err and "Fix:" in err, "unknown ticket: message lists the known ids", err)
+        rc, j, err = step("append", str(fw), "t-0001", "--by", "stranger", "--note", "x")
+        ok(rc == 2 and "claim" in err and "Fix:" in err, "non-writer: message names the claim command", err)
+        # Core missing: one clear block, no noise
+        cm = td / "nocore"; materialize(None, cm)
+        rc, j, err = hook("check", str(cm), "--no-append", env={"CORE_PATH": "", "PYTHONPATH": ""})
+        types = [d["type"] for d in (j or {"drift": []})["drift"]]
+        ok(rc == 2 and types == ["core_missing"] and "CORE_PATH" in err, "Core not found: one block (core_missing) naming CORE_PATH/--core, nothing else", "%s %s %s" % (rc, types, err))
+        rc, j, err = hook("check", str(cm), "--no-append", "--core", str(Path(harness.__file__).parent.parent), env={"CORE_PATH": ""})
+        ok(rc == 0, "--core PATH works without the env var", err)
+        rc, j, err = hook("check", str(td / "does-not-exist"))
+        ok(rc == 3 and "init" in err, "check on a non-workspace: exit 3, says to run init", err)
+
+        print("[method-only pack end-to-end (CLI)]")
+        mw = td / "method"; hook("init", str(mw))
+        mp = td / "note-src"; shutil.copytree(td / "method_pack_ok" / "packs/note/1.0.0", mp)
+        rc, j, err = hook("install", str(mw), str(mp))
+        ok(rc == 0 and j["kind"] == "method" and j["registered"] == ["note"], "install: a pack without a Core domain registers as kind=method", err)
+        rc, j, err = hook("open", str(mw), "--capability", "note")
+        ok(rc == 0, "open a ticket on a method pack", err)
+        ok(hook("check", str(mw))[0] == 0, "check: method pack and its ticket are clean")
+        ok(hook("close", str(mw), "t-0001")[0] == 0, "close the method-pack ticket")
+        shutil.copytree(mp, td / "note-v2"); pj = json.loads((td / "note-v2/pack.json").read_text()); pj["version"] = "1.1.0"; (td / "note-v2/pack.json").write_text(json.dumps(pj))
+        rc, j, err = hook("install", str(mw), str(td / "note-v2"))
+        idxm = json.loads((mw / "host-index.json").read_text())
+        ok(rc == 0 and set(idxm["capabilities"]) == {"note", "note@1.1.0"} and hook("check", str(mw))[0] == 0, "a second version installs alongside the first; no duplicate drift", err)
+
+        print("[waiver and escalated-claim]")
+        wv = td / "waive"; materialize("graph_gap_input", wv)
+        (wv / "policy.json").write_text(json.dumps({"waive": ["graph_gap|packs/demo/1.0.0"]}))
+        rc, j, err = hook("check", str(wv), "--no-append")
+        ok(rc == 0 and j["waived"] == ["graph_gap|packs/demo/1.0.0"], "waive: an intended gap is listed as waived and passes", "%s %s" % (rc, j))
+        es = td / "hub1"
+        t = hub_tickets(es)[0] if hub_tickets(es) else None
+        ok(t is not None and t["zone"] == "owner" and hook("claim", str(es), t["id"], "--by", "agent-a")[0] == 2, "escalated ticket cannot be claimed by an agent harness")
+
+        optional = os.environ.get("PROFILES_DIR")
+        if optional:
+            print("[optional packs from PROFILES_DIR]")
+            rw = td / "real"; hook("init", str(rw))
+            packs = sorted(p for p in Path(optional).iterdir() if p.is_dir() and (p / "pack.json").is_file())
+            ok(bool(packs), "PROFILES_DIR has at least one pack folder (pack.json)")
+            for src in packs:
+                files = [f for f in sorted(src.rglob("*")) if f.is_file()]
+                before = hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()
+                rc, j, err = hook("install", str(rw), str(src))
+                after = hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()
+                ok(rc == 0 and before == after, "optional pack %s installs; source unchanged" % src.name, err)
+            rc, j, err = hook("check", str(rw))
+            blocks = [d for d in (j or {"drift": []})["drift"] if d["severity"] == "block"]
+            ok(rc in (0, 4) and not blocks, "optional packs: each installed; check has no block-level drift", "%s %s" % (rc, err))
+
+
+        print("[scenarios: upgrade, hub auto-close, hook-held ticket, out-of-range Core]")
+        # (c) two versions coexist; an open ticket stays on the old version; a drop-domain upgrade routes topology_changed
+        up = td / "upgrade"; hook("init", str(up), "--owner", "owner-a", "--agent", "agent-a")
+        hook("install", str(up), str(EX / "ok/packs/demo/1.0.0"))
+        hook("open", str(up), "--capability", "cap.example.outline.v1", "--version", "1.0.0")
+        v11 = td / "demo-1.1.0"; shutil.copytree(EX / "ok/packs/demo/1.0.0", v11)
+        pj = json.loads((v11 / "pack.json").read_text()); pj["version"] = "1.1.0"; (v11 / "pack.json").write_text(json.dumps(pj))
+        hook("install", str(up), str(v11))
+        rc, j, err = hook("check", str(up))
+        oldv = json.loads((up / "tickets/t-0001.json").read_text())["contract"]["version"]
+        rc2, j2, _ = hook("open", str(up), "--capability", "cap.example.outline.v1", "--id", "t-0002")
+        newv = (j2 or {}).get("contract", {}).get("version")
+        ok(rc == 0 and oldv == "1.0.0" and newv == "1.1.0", "upgrade: old ticket stays on 1.0.0, open picks 1.1.0, check is clean", "%s %s %s" % (rc, oldv, newv))
+        v12 = td / "demo-1.2.0"; v12.mkdir(); (v12 / "pack.json").write_text(json.dumps({"packId": "demo", "version": "1.2.0", "minimumCoreVersion": "0.3.5", "files": ["SKILL.md"]}))
+        (v12 / "SKILL.md").write_text("# 1.2.0 dropped the domain\n")
+        hook("install", str(up), str(v12))
+        rc, j, err = hook("check", str(up))
+        ok(rc == 4 and "topology_changed" in {d["type"] for d in (j or {"drift": []})["drift"]}, "upgrade that drops domain nodes routes topology_changed", err)
+
+        # leftover hub tickets auto-close once the key is gone
+        cyc = td / "cycle-close"; hook("init", str(cyc), "--owner", "owner-a", "--agent", "agent-a")
+        hook("install", str(cyc), str(EX / "ok/packs/demo/1.0.0"))
+        sp = td / "spare-src"; sp.mkdir(); (sp / "pack.json").write_text(json.dumps({"packId": "spare", "version": "1.0.0", "minimumCoreVersion": "0.3.5", "files": ["SKILL.md"]}))
+        (sp / "SKILL.md").write_text("# spare\n"); hook("install", str(cyc), str(sp))
+        (cyc / "packs/demo/1.0.0/SKILL.md").write_text("# demo\nuses packs/spare\n")
+        (cyc / "packs/spare/1.0.0/SKILL.md").write_text("# spare\nuses packs/demo\n")
+        rc, j, err = hook("check", str(cyc))
+        n_hub = len(j.get("hub") or [])
+        # close without claiming a hook-held ticket: message points at claim, not "have hook:route append"
+        hid0 = (j.get("hub") or [{"id": "?"}])[0]["id"]
+        rc_w, _, err_w = hook("close", str(cyc), hid0, "--by", "agent-a")
+        fix = err_w.split("Fix:")[-1] if "Fix:" in err_w else ""
+        ok(rc_w == 2 and "claim" in err_w and "Fix:" in err_w and "have 'hook:route'" not in err_w and "have hook:route" not in fix,
+           "close a hook-held hub ticket: refused, Fix: is the claim command (not 'have hook:route append')", err_w)
+        # fix all cross-refs, check auto-closes every sibling ticket
+        (cyc / "packs/demo/1.0.0/SKILL.md").write_text("# demo\n")
+        (cyc / "packs/spare/1.0.0/SKILL.md").write_text("# spare\n")
+        rc, j, err = hook("check", str(cyc))
+        left = [t for t in hub_tickets(cyc) if t.get("status") in ("open", "in_progress")]
+        ok(rc == 0 and n_hub >= 2 and len(j.get("closed") or []) == n_hub and not left,
+           "after the cycle is fixed, check auto-closes every related hub ticket", "n=%s closed=%s left=%s %s" % (n_hub, j.get("closed"), left, err))
+        # --no-append does not auto-close
+        (cyc / "packs/demo/1.0.0/SKILL.md").write_text("# demo\nuses packs/spare\n")
+        hook("check", str(cyc))  # reopen
+        (cyc / "packs/demo/1.0.0/SKILL.md").write_text("# demo\n")
+        hook("check", str(cyc), "--no-append")
+        still = [t for t in hub_tickets(cyc) if t.get("status") in ("open", "in_progress")]
+        ok(still, "--no-append does not auto-close hub tickets", [t["id"] for t in still])
+
+        # (f) Core out of range: a copied harness with a bumped _version
+        fake = td / "core-040"; shutil.copytree(Path(harness.__file__).parent.parent, fake, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        vf = fake / "harness" / "_version.py"
+        vf.write_text(vf.read_text().replace(_v.__version__, "0.4.0", 1) if _v.__version__ in vf.read_text() else vf.read_text() + '\n__version__ = "0.4.0"\n')
+        ov = td / "oor"; hook("init", str(ov))
+        rc_i, _, err_i = hook("install", str(ov), str(EX / "ok/packs/demo/1.0.0"), env={"CORE_PATH": str(fake), "PYTHONPATH": str(fake)})
+        ok(rc_i == 0 and ("0.4.0" in err_i and "outside" in err_i), "install with out-of-range Core warns on stderr", err_i)
+        rc, j, err = hook("check", str(ov), env={"CORE_PATH": str(fake), "PYTHONPATH": str(fake)})
+        types = [d["type"] for d in (j or {"drift": []})["drift"]]
+        ok(rc == 4 and types == ["core_out_of_range"], "check with Core 0.4.0 routes core_out_of_range only", "%s %s %s" % (rc, types, err))
+
+        # install a core pack with Core missing: Fix names CORE_PATH / --core
+        miss = td / "nocore-install"; hook("init", str(miss))
+        rc, j, err = hook("install", str(miss), str(EX / "ok/packs/demo/1.0.0"), env={"CORE_PATH": "", "PYTHONPATH": ""})
+        ok(rc == 3 and "CORE_PATH" in err and "--core" in err and "hook check after" not in err,
+           "install a core pack without Core: exit 3, Fix names CORE_PATH/--core", err)
+
+
+        print("[close respects check blocks; optional acceptance evidence]")
+        # dots case 1: same pack, same change; unmarked ticket closes, required ticket does not without evidence
+        accw = td / "accept"; hook("init", str(accw), "--owner", "owner-a", "--agent", "agent-a")
+        hook("install", str(accw), str(EX / "ok/packs/demo/1.0.0"))
+        hook("open", str(accw), "--capability", "cap.example.outline.v1", "--id", "t-plain")
+        hook("open", str(accw), "--capability", "cap.example.outline.v1", "--id", "t-acc", "--acceptance")
+        hook("open", str(accw), "--capability", "cap.example.outline.v1", "--id", "t-decl", "--acceptance", "--evidence", "artifacts/out.md")
+        rc, j, err = hook("close", str(accw), "t-plain", "--by", "agent-a")
+        ok(rc == 0 and (j or {}).get("status") == "done", "unmarked ticket closes as done (flow close only)", err)
+        rc, j, err = hook("close", str(accw), "t-acc", "--by", "agent-a")
+        ok(rc == 2 and "Fix:" in err and json.loads((accw / "tickets/t-acc.json").read_text())["status"] != "done",
+           "acceptance-required ticket without evidence: close refused, status unchanged", err)
+        rc, j, err = hook("close", str(accw), "t-acc", "--by", "agent-a", "--evidence", "artifacts/missing.md")
+        ok(rc == 2, " --evidence of a path that does not exist is refused", err)
+        (accw / "artifacts").mkdir(); (accw / "artifacts/out.md").write_text("ok\n")
+        rc, j, err = hook("close", str(accw), "t-acc", "--by", "agent-a", "--evidence", "artifacts/out.md")
+        row = json.loads((accw / "tickets/t-acc.json").read_text())["log"][-1]
+        ok(rc == 0 and j.get("evidence") == ["artifacts/out.md"] and row.get("evidence") == ["artifacts/out.md"],
+           "acceptance-required ticket closes once an existing --evidence path is recorded", err)
+        rc, j, err = hook("close", str(accw), "t-decl", "--by", "agent-a")
+        ok(rc == 0 and "artifacts/out.md" in (j.get("evidence") or []),
+           "declared evidence path that exists is enough (no extra --evidence needed)", err)
+        hook("open", str(accw), "--capability", "cap.example.outline.v1", "--id", "t-can", "--acceptance")
+        rc, j, err = hook("append", str(accw), "t-can", "--by", "agent-a", "--status", "cancelled", "--note", "abandon")
+        ok(rc == 0 and j["status"] == "cancelled", "cancelled does not require acceptance evidence", err)
+
+        # dots case 2: no Core — check blocks, close to done must also refuse
+        nc = td / "nocore-close"; hook("init", str(nc), "--agent", "agent-a")
+        hook("install", str(nc), str(EX / "ok/packs/demo/1.0.0"))
+        hook("open", str(nc), "--capability", "cap.example.outline.v1")
+        env_none = {"CORE_PATH": "", "PYTHONPATH": ""}
+        rc, j, err = hook("check", str(nc), "--no-append", env=env_none)
+        types = [d["type"] for d in (j or {"drift": []})["drift"]]
+        ok(rc == 2 and "core_missing" in types, "no Core: check blocks", err)
+        rc, j, err = hook("close", str(nc), "t-0001", "--by", "agent-a", env=env_none)
+        st = json.loads((nc / "tickets/t-0001.json").read_text())["status"]
+        ok(rc == 2 and "core_missing" in err and "Fix:" in err and st != "done",
+           "no Core: close to done is refused and the ticket stays open", "%s %s %s" % (rc, st, err))
+        rc, j, err = hook("append", str(nc), "t-0001", "--by", "agent-a", "--status", "cancelled", "--note", "stop", env=env_none)
+        ok(rc == 0 and j["status"] == "cancelled", "no Core: cancelled is still allowed (not claiming the work is done)", err)
+
+        # route-tier must not stop a worker close
+        rt = td / "route-close"; hook("init", str(rt), "--agent", "agent-a")
+        hook("install", str(rt), str(EX / "ok/packs/demo/1.0.0"))
+        hook("open", str(rt), "--capability", "cap.example.outline.v1")
+        shutil.copytree(EX / "cases/unregistered_pack/files/packs/spare", rt / "packs/spare")
+        rc, j, err = hook("check", str(rt))
+        ok(rc == 4, "leftover unregistered pack routes", err)
+        rc, j, err = hook("close", str(rt), "t-0001", "--by", "agent-a")
+        ok(rc == 0, "route-tier drift does not stop closing a worker ticket", err)
+
+        print("[naming]")
+        name = PRODUCT["NAME"]
+        leaks = [str(p.relative_to(ROOT)) for p in ROOT.rglob("*")
+                 if p.is_file() and p.name != "product.json" and "__pycache__" not in p.parts
+                 and (name in p.name or name in p.read_text("utf-8", "replace"))]
+        ok(not leaks, "product name appears only in product.json", str(leaks))
+        r2 = td / "renamed"
+        shutil.copytree(ROOT, r2, ignore=shutil.ignore_patterns("__pycache__"))
+        pj = json.loads((r2 / "product.json").read_text()); pj["NAME"] = "renamed-x"; (r2 / "product.json").write_text(json.dumps(pj))
+        rc, j, err = hook("check", str(td / "ok"), "--no-append", root=r2)
+        ok(rc == 0 and j["product"] == "renamed-x", "rename = edit one field; hook follows it")
+
+        print("[schemas: formal jsonschema validation]")
+        schemas = {s.stem.replace(".schema", ""): json.loads(s.read_text("utf-8")) for s in sorted((ROOT / "schemas").glob("*.json"))}
+        for n, sch in schemas.items():
+            jsonschema.Draft202012Validator.check_schema(sch)
+            ok(True, "schema is itself valid: " + n)
+        # ok instances
+        for inst, sch in (("host-index.json", "host-index"), ("packs/demo/1.0.0/pack.json", "pack"), ("tickets/t-0001.json", "ticket")):
+            jsonschema.validate(json.loads((EX / "ok" / inst).read_text()), schemas[sch])
+            ok(True, "ok/%s validates against %s" % (inst, sch))
+        # every case file that is a complete instance of a known kind, expected-valid ones pass; broken ones fail
+        broken = {"pack_schema": ("pack", "packs/demo/1.0.0/pack.json"),
+                  "registry_schema": ("host-index", "host-index.json"),
+                  "ticket_schema": ("ticket", "tickets/t-0001.json"),
+                  "unreadable_json": None}
+        for case in sorted(p.name for p in (EX / "cases").iterdir()):
+            files = EX / "cases" / case / "files"
+            for rel, sch in (("host-index.json", "host-index"), ("packs/demo/1.0.0/pack.json", "pack"), ("tickets/t-0001.json", "ticket")):
+                fp = files / rel
+                if not fp.exists(): continue
+                try:
+                    data = json.loads(fp.read_text("utf-8-sig"))
+                except ValueError:
+                    ok(case == "unreadable_json", "unreadable example is actually unreadable" if case == "unreadable_json" else "%s: %s is not JSON" % (case, rel))
+                    continue
+                err = None
+                try: jsonschema.validate(data, schemas[sch])
+                except jsonschema.ValidationError as x: err = x
+                expect_fail = broken.get(case) and broken[case][0] == sch
+                if expect_fail:
+                    ok(err is not None, "%s: %s correctly fails %s schema" % (case, rel, sch))
+                else:
+                    ok(err is None, "%s: %s validates against %s" % (case, rel, sch), str(err))
+        # a generated hub ticket must validate
+        hs = hub_tickets(td / "hub1")
+        if hs:
+            try:
+                jsonschema.validate(hs[0], schemas["ticket"]); ok(True, "generated hub ticket validates against ticket schema")
+            except jsonschema.ValidationError as x:
+                ok(False, "generated hub ticket validates against ticket schema", str(x))
+        else:
+            ok(False, "generated hub ticket validates against ticket schema", "none found")
+
+    print("\n%d checks, %d failed" % (N[0], len(FAILS)))
+    for f in FAILS: print("  FAILED:", f)
+    return 1 if FAILS else 0
+
+if __name__ == "__main__":
+    sys.exit(main())

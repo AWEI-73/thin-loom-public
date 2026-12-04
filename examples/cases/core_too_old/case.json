@@ -1,0 +1,9 @@
+{
+ "expect_exit": 0,
+ "expect_types": {
+  "core_too_old": "info"
+ },
+ "expect_clean": false,
+ "args": [],
+ "delete": []
+}

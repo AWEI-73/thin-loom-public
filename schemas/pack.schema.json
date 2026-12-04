@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pack.json (zone-boundary fields only)",
+  "type": "object",
+  "required": ["packId", "version"],
+  "x-recommended": ["minimumCoreVersion", "files"],
+  "properties": {
+    "packId": { "type": "string" },
+    "version": { "type": "string" },
+    "minimumCoreVersion": { "type": "string" },
+    "files": { "type": "array", "items": { "type": "string" } }
+  },
+  "additionalProperties": true
+}

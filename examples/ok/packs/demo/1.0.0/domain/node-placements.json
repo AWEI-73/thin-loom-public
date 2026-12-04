@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "profile": "domains/example",
+  "decisions": [
+    {
+      "node_id": "intake",
+      "state": "DECIDED",
+      "layer": "INTENT",
+      "title": "接收需求",
+      "decided_by": "repo-manager",
+      "decided_at": "2026-09-10",
+      "reason": "需求 owner 界定 subject_brief，提供後續工作的目標。",
+      "basis_sha256": "1abc2c955a3f11de643aefbdcfb2a5ca77b6aa6963e3efd7a01e9a9cf4fefa04"
+    },
+    {
+      "node_id": "design",
+      "state": "DECIDED",
+      "layer": "DOMAIN",
+      "title": "規劃工作",
+      "decided_by": "repo-manager",
+      "decided_at": "2026-09-10",
+      "reason": "規劃者把需求化為工作計畫與需求條件。",
+      "basis_sha256": "9869672758cd1d6a99503ea0e33c89944b339345952f5195aac2bd61eb7a41fd"
+    },
+    {
+      "node_id": "sourcing",
+      "state": "DECIDED",
+      "layer": "BUILD",
+      "title": "整理素材",
+      "decided_by": "repo-manager",
+      "decided_at": "2026-09-10",
+      "reason": "依需求整理覆蓋資料，供組裝使用。",
+      "basis_sha256": "fa27fbed61b6f5b4e92d97fc9e66dc21dafcd05ec3dfecc51cd2c05052548209"
+    },
+    {
+      "node_id": "assembly",
+      "state": "DECIDED",
+      "layer": "BUILD",
+      "title": "組合交付物",
+      "decided_by": "repo-manager",
+      "decided_at": "2026-09-10",
+      "reason": "消費計畫與覆蓋資料，組合交付候選。",
+      "basis_sha256": "9b7d30361f5f390f82e80fb8ecdd13336f6767603b0c92b4ba25e50bd42f69ae"
+    },
+    {
+      "node_id": "verification",
+      "state": "DECIDED",
+      "layer": "ASSURANCE",
+      "title": "驗證結果",
+      "decided_by": "repo-manager",
+      "decided_at": "2026-09-10",
+      "reason": "獨立 verifier 對交付物產生驗證報告。",
+      "basis_sha256": "9e01a0d3d1d7a8dd0cc1b2f4355473d7ec12bd964144ce6112bf97932f49aaa3"
+    }
+  ]
+}

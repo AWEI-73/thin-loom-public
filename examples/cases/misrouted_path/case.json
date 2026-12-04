@@ -1,0 +1,9 @@
+{
+ "expect_exit": 2,
+ "expect_types": {
+  "misrouted_path": "block"
+ },
+ "expect_clean": false,
+ "args": [],
+ "delete": []
+}

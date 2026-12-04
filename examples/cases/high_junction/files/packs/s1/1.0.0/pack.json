@@ -1,0 +1,9 @@
+{
+ "packId": "s1",
+ "version": "1.0.0",
+ "minimumCoreVersion": "0.3.5",
+ "files": [
+  "SKILL.md",
+  "pack.json"
+ ]
+}

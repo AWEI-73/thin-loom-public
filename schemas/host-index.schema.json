@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "host-index.json (zone-boundary fields only)",
+  "type": "object",
+  "required": [
+    "owner",
+    "writer_id",
+    "capabilities"
+  ],
+  "properties": {
+    "owner": {
+      "type": "string"
+    },
+    "writer_id": {
+      "type": "string"
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "domain",
+          "capability_id"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string"
+          },
+          "capability_id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "core",
+              "method"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}
