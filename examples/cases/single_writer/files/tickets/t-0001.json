@@ -32,5 +32,9 @@
   "version": "1.0.0",
   "capability_id": "cap.example.outline.v1"
  },
- "artifacts": []
+ "artifacts": [],
+ "head": {
+  "hash": "6b0461ecd9f26f6cd350c8232adcfbc2fbfb798b64995c3338f62a7d2aad0f95",
+  "n": 3
+ }
 }

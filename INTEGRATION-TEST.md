@@ -1,6 +1,20 @@
 # Integration tests
 
-Core `harness` 0.3.8, product v0.8.2, 2026-12-05 (Asia/Taipei). Third-party packs used in optional runs come from an external profile set and are not shipped in this repository. Tests that need them run only when `PROFILES_DIR` points at a folder of packs (`pack.json` in each subfolder); they hash the source tree before and after install and assert it is unchanged.
+Core `harness` 0.3.8, product v0.8.3, 2026-12-05 (Asia/Taipei). Third-party packs used in optional runs come from an external profile set and are not shipped in this repository. Tests that need them run only when `PROFILES_DIR` points at a folder of packs (`pack.json` in each subfolder); they hash the source tree before and after install and assert it is unchanged.
+
+## Run 5 (v0.8.3): fixes from a first-time reader
+
+An independent reader (an AI agent given only README, SKILL and PROTOCOL, with no Core installed) ran six scenarios and reported what blocked or confused it. Each finding became a regression test (section "0.8.3" of `tests/run_examples.py`):
+
+| Finding | Fix | Test |
+|---|---|---|
+| Method-only workspace demanded Core | Core is required only when an installed pack has `domain/`; check, close and acceptance work without Core for method-only packs | F1 (5 checks) |
+| Missing acceptance evidence was hidden behind a block | `close` lists every refusal reason together, each with a Fix | F2 |
+| `claim` semantics unclear; wrong-writer Fix pushed `claim` | claim = explicit takeover, always logged as `takeover from X`; owner-zone tickets claimable only by the owner; Fix lists handoff first, claim second | F3 |
+| Hand-editing `status` or deleting the last log row went unnoticed | top-level `head` (hash, count) and status/agent are checked against the log; scope stated as accidental edits only | F4a-d |
+| Inconsistent errors and Fix commands | every command prints `{ok:false, rc, error, fix}` on error; distinct messages for missing path, file, dir without `pack.json`, invalid JSON; Fix commands use the invoked path; `close --status` points to `append --status cancelled` | F5 |
+| Docs gaps | zone values, `writer_id` vs agent, `--by` default, evidence rule, takeover and tamper scope; new `PACKS.md` with domain layout, `nodes.json`, `method_ref` | F6 |
+| Too many files for skill upload | `tools/build_dist.py` writes a full zip and a slim zip (under 100 files); the slim zip runs the five-command flow | F7 |
 
 ## Run 4 (v0.8.2): close follows check blocks; optional acceptance
 
@@ -27,4 +41,4 @@ Ran from a directory unrelated to the product, using only the commands in README
 
 ## Test suite
 
-`CORE_PATH=<dir with harness> python tests/run_examples.py` (optional `PROFILES_DIR`). Needs the test-only package `jsonschema`. **163 checks** with `PROFILES_DIR`, **149** without; 0 failed.
+`CORE_PATH=<dir with harness> python tests/run_examples.py` (optional `PROFILES_DIR`). Needs the test-only package `jsonschema`. **213 checks** with `PROFILES_DIR`, **199** without; 0 failed.

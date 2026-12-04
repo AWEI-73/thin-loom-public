@@ -252,8 +252,9 @@ def main():
         rc, j, err = step("check", str(fw))
         ok(rc == 4 and "ROUTED" in err and "hub ticket hub-" in err and "fix:" in err, "check with drift: exit 4, human summary names the hub ticket and the fix", err)
         hid = j["hub"][0]["id"]
-        rc, out_, err = (lambda p: (p.returncode, p.stdout, p.stderr))(subprocess.run([sys.executable, str(ROOT / "hook"), "status", str(fw)], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, cwd=str(elsewhere2)))
-        ok(rc == 0 and hid in out_ and "claim:" in out_ and "to do:" in out_, "status: lists the open hub ticket with responsible, what to do, and the exact claim command", out_)
+        rc, j, err = step("status", str(fw))
+        ok(rc == 0 and j and j["ok"] is True and hid in err and "claim:" in err and "to do:" in err and any(t["id"] == hid for t in j["hub"]),
+           "status: JSON on stdout; stderr lists the open hub ticket with responsible, what to do, and the exact claim command", err)
         ok(step("close", str(fw), hid, "--by", "agent-a")[0] == 2, "close a hub ticket before fixing: refused (acceptance)")
         ok(step("claim", str(fw), hid, "--by", "agent-a")[0] == 0 and json.loads((fw / "hub" / (hid + ".json")).read_text())["agent"] == "agent-a", "claim: one command takes over a hub ticket")
         rc, j, err = step("close", str(fw), hid)
@@ -433,6 +434,140 @@ def main():
         ok(rc == 4, "leftover unregistered pack routes", err)
         rc, j, err = hook("close", str(rt), "t-0001", "--by", "agent-a")
         ok(rc == 0, "route-tier drift does not stop closing a worker ticket", err)
+
+        print("[0.8.3: first-time-reader findings]")
+        env_none = {"CORE_PATH": "", "PYTHONPATH": ""}
+        rd = lambda w, t: json.loads((w / ("tickets" if not t.startswith("hub-") else "hub") / (t + ".json")).read_text("utf-8"))
+        # F1 method-only workspace needs no Core
+        mo = td / "f1"; hook("init", str(mo), "--agent", "agent-a")
+        hook("install", str(mo), str(td / "note-src"), env=env_none)
+        hook("open", str(mo), "--capability", "note", "--id", "t-m", env=env_none)
+        hook("open", str(mo), "--capability", "note", "--id", "t-ma", "--acceptance", env=env_none)
+        rc, j, err = hook("check", str(mo), env=env_none)
+        ok(rc == 0 and not any(d["type"] == "core_missing" for d in j["drift"]), "F1 method-only workspace: check passes with no Core installed", err)
+        rc, j, err = hook("close", str(mo), "t-m", env=env_none)
+        ok(rc == 0 and j["status"] == "done", "F1 method-only workspace: close works with no Core", err)
+        rc, j, err = hook("close", str(mo), "t-ma", env=env_none)
+        ok(rc == 2 and "evidence" in err and "core_missing" not in err, "F1 method-only: acceptance still enforced without Core", err)
+        (mo / "out").mkdir(); (mo / "out/r.md").write_text("x\n")
+        rc, j, err = hook("close", str(mo), "t-ma", "--evidence", "out/r.md", env=env_none)
+        ok(rc == 0 and rd(mo, "t-ma")["log"][-1]["evidence"] == ["out/r.md"], "F1 method-only: close with evidence works without Core", err)
+        hook("install", str(mo), str(EX / "ok/packs/demo/1.0.0"), "--core", str(Path(harness.__file__).parent.parent))
+        rc, j, err = hook("check", str(mo), "--no-append", env=env_none)
+        ok(rc == 2 and any(d["type"] == "core_missing" for d in j["drift"]), "F1 a Core pack added to the same workspace brings back the Core requirement", err)
+
+        # F2 every refusal reason together
+        mr = td / "f2"; hook("init", str(mr), "--agent", "agent-a")
+        hook("install", str(mr), str(EX / "ok/packs/demo/1.0.0"), "--core", str(Path(harness.__file__).parent.parent))
+        hook("open", str(mr), "--capability", "cap.example.outline.v1", "--acceptance", "--evidence", "out/result.md")
+        rc, j, err = hook("close", str(mr), "t-0001", env=env_none)
+        rs = (j or {}).get("reasons") or []
+        ok(rc == 2 and len(rs) >= 2 and all(r.get("fix") for r in rs), "F2 close lists block drift AND missing evidence together, each with a fix", "%s %s" % (rc, j))
+        ok("core_missing" in err and "out/result.md" in err and err.count("Fix:") >= 2, "F2 stderr names both reasons and has a Fix per reason", err)
+        ok(rd(mr, "t-0001")["status"] != "done", "F2 refused close leaves the ticket not done")
+
+        # F3 claim = explicit takeover
+        tk = td / "f3"; hook("init", str(tk), "--owner", "owner-a", "--agent", "agent-a")
+        hook("install", str(tk), str(td / "note-src"), env=env_none)
+        hook("open", str(tk), "--capability", "note", env=env_none)
+        rc, j, err = hook("append", str(tk), "t-0001", "--by", "agent-b", "--note", "x", env=env_none)
+        i1, i2 = err.find("hand"), err.find("claim")
+        ok(rc == 2 and 0 <= i1 < i2 and "agent-a" in err, "F3 wrong writer: Fix lists handoff by the current writer first, claim second", err)
+        rc, j, err = hook("claim", str(tk), "t-0001", "--by", "agent-b", env=env_none)
+        last = rd(tk, "t-0001")["log"][-1]
+        ok(rc == 0 and rd(tk, "t-0001")["agent"] == "agent-b" and "takeover from agent-a" in last["note"], "F3 claim takes over and logs 'takeover from agent-a'", err)
+        ok(hook("append", str(tk), "t-0001", "--by", "agent-a", "--note", "late", env=env_none)[0] == 2, "F3 the previous writer is refused after a takeover")
+        ok(hook("check", str(tk), env=env_none)[0] == 0, "F3 check is clean after a takeover")
+        ok(hook("claim", str(tk), "t-0001", "--by", "owner-a", env=env_none)[0] == 0 and rd(tk, "t-0001")["agent"] == "owner-a", "F3 owner can claim any ticket")
+        es3 = td / "hub1"
+        et = hub_tickets(es3)[0]
+        ok(hook("claim", str(es3), et["id"], "--by", "agent-a")[0] == 2, "F3 zone=owner ticket: non-owner claim refused")
+        rc, j, err = hook("claim", str(es3), et["id"], "--by", json.loads((es3 / "host-index.json").read_text())["owner"])
+        ok(rc == 0, "F3 zone=owner ticket: the owner can claim", err)
+
+        # F4 tamper detection
+        def fresh(name):
+            w = td / name; hook("init", str(w), "--agent", "agent-a"); hook("install", str(w), str(td / "note-src"), env=env_none)
+            hook("open", str(w), "--capability", "note", env=env_none)
+            hook("append", str(w), "t-0001", "--by", "agent-a", "--status", "in_progress", "--note", "a", env=env_none)
+            hook("append", str(w), "t-0001", "--by", "agent-a", "--note", "b", env=env_none)
+            return w
+        def types_of(w):
+            rc, j, err = hook("check", str(w), "--no-append", env=env_none)
+            return rc, [d["type"] for d in j["drift"]]
+        w = fresh("f4a"); ok(types_of(w) == (0, []), "F4 legit CLI sequence: no tamper drift")
+        f = w / "tickets/t-0001.json"; t = json.loads(f.read_text()); t["status"] = "done"; f.write_text(json.dumps(t))
+        rc, ty = types_of(w); ok(rc == 2 and "log_tampered" in ty, "F4a top-level status edited to done: log_tampered", "%s %s" % (rc, ty))
+        w = fresh("f4b"); f = w / "tickets/t-0001.json"; t = json.loads(f.read_text()); t["log"].pop(); t["status"] = t["log"][-1]["status"]; f.write_text(json.dumps(t))
+        rc, ty = types_of(w); ok(rc == 2 and "log_tampered" in ty, "F4b last log row deleted (chain still valid): caught by the head hash", "%s %s" % (rc, ty))
+        w = fresh("f4c"); f = w / "tickets/t-0001.json"; t = json.loads(f.read_text()); t["agent"] = "agent-z"; f.write_text(json.dumps(t))
+        rc, ty = types_of(w); ok(rc == 2, "F4c top-level agent edited: blocked", "%s %s" % (rc, ty))
+        w = fresh("f4d"); f = w / "tickets/t-0001.json"; t = json.loads(f.read_text()); t.pop("head"); f.write_text(json.dumps(t))
+        ok(types_of(w) == (0, []), "F4d legacy ticket without head still passes")
+        rc, j, err = hook("append", str(w), "t-0001", "--by", "agent-a", "--note", "c", env=env_none)
+        ok(rc == 0 and "head" in rd(w, "t-0001"), "F4d the next append adds the head", err)
+
+        # F5 consistent errors
+        bad = td / "f5"; hook("init", str(bad), "--agent", "agent-a")
+        (td / "emptydir").mkdir(); (td / "afile").write_text("x"); (td / "badjson").mkdir(); (td / "badjson/pack.json").write_text("{nope")
+        cases = {
+            "unknown ticket": (["append", str(bad), "zzz", "--by", "x"], 3),
+            "nonexistent pack path": (["install", str(bad), str(td / "nope-dir")], 3),
+            "pack path is a file": (["install", str(bad), str(td / "afile")], 3),
+            "dir without pack.json": (["install", str(bad), str(td / "emptydir")], 3),
+            "invalid pack.json": (["install", str(bad), str(td / "badjson")], 3),
+            "unregistered capability": (["open", str(bad), "--capability", "cap.zzz"], 3),
+            "unknown command": (["frobnicate", str(bad)], 3),
+            "close --status": (["close", str(bad), "t-0001", "--status", "cancelled"], 3),
+            "unknown flag": (["check", str(bad), "--wat"], 3),
+            "missing positional": (["close"], 3),
+            "non-workspace": (["check", str(td / "no-ws")], 3),
+        }
+        msgs = {}
+        for name, (a, want) in cases.items():
+            rc, j, err = hook(*a, env=env_none)
+            msgs[name] = (j or {}).get("error")
+            ok(rc == want and j and j.get("ok") is False and j.get("rc") == want and j.get("error") and j.get("fix") and "Fix:" in err,
+               "F5 error JSON on stdout + Fix: on stderr: " + name, "%s %s %s" % (rc, j, err))
+        ok(len({msgs[k] for k in ("nonexistent pack path", "pack path is a file", "dir without pack.json", "invalid pack.json")}) == 4, "F5 nonexistent path, file, dir without pack.json, invalid JSON all get distinct messages")
+        ok("append" in (hook("close", str(bad), "t-0001", "--status", "cancelled")[1] or {}).get("fix", "") and "cancelled" in (hook("close", str(bad), "t-0001", "--status", "cancelled")[1] or {}).get("fix", ""), "F5 close --status points to append --status cancelled")
+        ok("JSON" in (msgs["invalid pack.json"] or ""), "F5 invalid pack.json error says it is not valid JSON")
+        rc, j, err = hook("check", str(bad)); ok(j and j.get("ok") is True and "rc" in j, "F5 success outputs carry ok:true and rc")
+        # Fix commands use the invoked hook path
+        e = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        for a in (["append", str(tk), "t-0001", "--by", "agent-c"], ["append", str(bad), "zzz"], ["open", str(bad), "--capability", "cap.zzz"]):
+            p = subprocess.run([sys.executable, ROOT.name + "/hook", *a], capture_output=True, text=True, encoding="utf-8", env=e, cwd=str(ROOT.parent))
+            ok("python hook " not in p.stderr + p.stdout and ROOT.name + "/hook" in p.stderr, "F5 Fix command shows the path actually invoked (not a bare 'python hook')", p.stderr)
+
+        # F6 docs agree with the code
+        readme = (ROOT / "README.md").read_text("utf-8"); skill = (ROOT / "SKILL.md").read_text("utf-8"); proto = (ROOT / "PROTOCOL.md").read_text("utf-8")
+        ok("append W T --status cancelled" in readme and "--status cancelled" in skill and "--status cancelled" in proto, "F6 README/SKILL/PROTOCOL all say cancel = append --status cancelled")
+        ok(all(z in readme and z in skill and z in proto for z in ("worker", "hub", "owner")), "F6 zone values documented in all three")
+        ok("writer_id" in readme and "--by" in readme and "writer_id" in proto and "writer_id" in skill, "F6 writer_id vs agent and the --by default are documented")
+        ok(all("takeover" in x for x in (readme, skill, proto)), "F6 claim = takeover documented in all three")
+        ok("declare" in readme.lower() and "declare" in skill.lower() and "宣告" in proto, "F6 evidence: declare at open, pass at close only if undeclared (all three)")
+        ok((ROOT / "PACKS.md").exists() and "nodes.json" in (ROOT / "PACKS.md").read_text("utf-8") and "method_ref" in (ROOT / "PACKS.md").read_text("utf-8"), "F6 PACKS.md shows domain layout, nodes.json and method_ref")
+        ok("not detected" in readme and "不是防惡意" in proto, "F6 tamper scope stated honestly")
+
+        # F7 slim distribution
+        dist = td / "dist"
+        p = subprocess.run([sys.executable, str(ROOT / "tools/build_dist.py"), "--out", str(dist)], capture_output=True, text=True, encoding="utf-8", env=e)
+        info = json.loads(p.stdout) if p.returncode == 0 else {}
+        import zipfile
+        if info:
+            sl = zipfile.ZipFile(info["slim"]); names = sl.namelist(); fu = zipfile.ZipFile(info["full"])
+            nm = PRODUCT["NAME"]
+            ok(len(names) < 100 and info["slim_files"] == len(names), "F7 slim zip has fewer than 100 files (%d)" % len(names))
+            ok(Path(info["slim"]).name == "%s-slim-%s.zip" % (nm, PRODUCT["version"]) and Path(info["full"]).name == "%s-%s.zip" % (nm, PRODUCT["version"]), "F7 zip names come from product.json")
+            ok(any(n.endswith("/SKILL.md") and n.count("/") == 1 for n in names) and not any("/tests/" in n for n in names) and len(fu.namelist()) > len(names), "F7 slim has SKILL.md and no tests; full zip is larger")
+            sx = td / "slimx"; sl.extractall(sx); root = next(sx.iterdir())
+            sw = td / "slimws"
+            steps = [(["init", str(sw), "--agent", "agent-a"], 0), (["install", str(sw), str(root / "examples/ok/packs/demo/1.0.0")], 0),
+                     (["open", str(sw), "--capability", "cap.example.outline.v1"], 0), (["check", str(sw)], 0), (["close", str(sw), "t-0001"], 0)]
+            res = [hook(*a, root=root)[0] for a, _ in steps]
+            ok(res == [w_ for _, w_ in steps], "F7 the slim zip runs the 5-command flow on its own example", str(res))
+        else:
+            ok(False, "F7 build_dist.py runs", p.stderr)
 
         print("[naming]")
         name = PRODUCT["NAME"]

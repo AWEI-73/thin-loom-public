@@ -5,10 +5,10 @@ Core is imported in-process when possible; a subprocess is the fallback.
   append WS TICKET [--by X] [--status S] [--note TEXT] [--handoff-to Y] [--evidence PATH]
 helpers (hook/workspace.py): init | install | open | claim | close | status   (run with no args for usage)
 exit: 0 pass | 2 block / refused | 3 usage or tool error | 4 routed to hub/.
-stdout = JSON, stderr = human-readable summary. Core: installed `harness`, or CORE_PATH / --core."""
+stdout = one JSON object (errors: {"ok": false, "rc", "error", "fix"}), stderr = human-readable summary. Core: installed `harness`, or CORE_PATH / --core."""
 import sys
 sys.dont_write_bytecode = True
-import json, os, re, ast, hashlib, contextlib, io, subprocess
+import json, os, re, ast, hashlib, contextlib, io, subprocess, argparse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,6 +19,24 @@ INFO = {"pack_recommended", "core_too_old"}
 FAN, LIMIT, ACCEPT, JOURNAL = 3, 2, "rerun hook, this drift key absent", "_autofix.json"
 VIA = "auto"
 USAGE = __doc__
+
+def q(x):
+    x = str(x); return '"%s"' % x if (" " in x and not x.startswith('"')) else x
+def hookcmd():
+    """The command the user actually invoked, so Fix: lines can be copied as-is."""
+    a0 = Path(sys.argv[0]) if sys.argv and sys.argv[0] else ROOT / "hook"
+    if a0.name in ("__main__.py", "drift_hook.py"): a0 = a0.parent
+    elif a0.suffix == ".py": a0 = ROOT / "hook"
+    return "python " + q(a0)
+def cmdsub(text): return str(text).replace("python hook", hookcmd())
+def err(text): print(cmdsub(text), file=sys.stderr)
+def fail(rc, msg, **extra):
+    """Uniform error: JSON object on stdout, text (with Fix:) on stderr, return the exit code."""
+    msg = cmdsub(msg); e, _, fix = msg.partition("\nFix:")
+    obj = {"ok": False, "rc": rc, "error": e.strip()}
+    if fix.strip(): obj["fix"] = fix.strip()
+    obj.update(extra)
+    print(json.dumps(obj, ensure_ascii=True)); print(msg, file=sys.stderr); return rc
 
 def slash(s): return str(s).replace("\\", "/").lstrip("/")
 def rel(ws, p):
@@ -159,6 +177,17 @@ def chain_ok(log):
 def add_row(t, by, note, **extra):
     e = {"by": by, "status": t.get("status", "open"), "note": note, **extra, "prev": t["log"][-1]["hash"] if t.get("log") else None}
     e["hash"] = h(e); t.setdefault("log", []).append(e)
+    t["head"] = {"hash": e["hash"], "n": len(t["log"])}  # lets check notice a removed tail row
+
+def log_problem(t):
+    """Why this ticket's log/top-level state is not what the CLI would have written, or None. Catches accidental edits and drift; a person editing every field consistently is out of scope."""
+    log = t.get("log") or []
+    if not chain_ok(log): return "hash chain broken"
+    if log:
+        last, hd = log[-1], t.get("head")
+        if isinstance(hd, dict) and (hd.get("hash") != last.get("hash") or hd.get("n") != len(log)):
+            return "log head says %s row(s) ending %s, file has %d (a row was removed or added outside the CLI)" % (hd.get("n"), str(hd.get("hash"))[:8], len(log))
+        if t.get("status") != last.get("status"): return "top-level status %r but the last log row says %r (status changes must go through the CLI)" % (t.get("status"), last.get("status"))
 
 def writer_problem(t):
     cur = None
@@ -198,10 +227,12 @@ def detect(ws):
         if e.get("kind"): kinds[dres] = e["kind"]
     for (cid, _), ks in seen.items():
         if len(ks) > 1: add("duplicate_registration", cid, "none (catalog lists both)", "human", ks)
+    needs_core = any(is_core(pj.parent / "domain") for pj in ws.glob("packs/*/*/pack.json")) or any(is_core(d) for d in reg if d.is_dir())
     try:
         from harness._version import __version__ as cv
     except ImportError:
-        cv = None; add("core_missing", "harness", "none", "human", "Core package `harness` not found")
+        cv = None
+        if needs_core: add("core_missing", "harness", "none", "human", "Core package `harness` not found (needed because an installed pack has a Core domain: a domain/ folder with manifest.json, nodes.json or capabilities.json)")
     if cv and not in_range(cv, PRODUCT["core"]["range"]): add("core_out_of_range", "harness " + cv, "none", "human", PRODUCT["core"]["range"])
     packs, metas = {}, {}
     for pj in sorted(ws.glob("packs/*/*/pack.json")):
@@ -316,7 +347,8 @@ def tickets(ws, D, packs, reg, closing):
         out = []; check_schema(t, schema("ticket"), "ticket", out)
         if out: D.append({"type": "ticket_schema", "target": tid, "core": "none", "handler": "skill", "detail": "; ".join(out)[:160]}); continue
         def add(typ, why, handler="human"): D.append({"type": typ, "target": tid, "core": "none", "handler": handler, "detail": str(why)[:160]})
-        if not chain_ok(t.get("log") or []): add("log_tampered", "hash chain broken")
+        lp = log_problem(t)
+        if lp: add("log_tampered", lp)
         w = writer_problem(t)
         if w: add("single_writer_violation", w)
         if t.get("drift") or "contract" not in t: continue
@@ -433,19 +465,11 @@ def settle_hub(ws, D):
         if t.get("status") not in ("open", "in_progress"): continue
         k = (t.get("drift") or {}).get("key")
         if not k or k in present_keys: continue
-        if not chain_ok(t.get("log") or []): continue
+        if log_problem(t): continue
         t["status"] = "done"
         add_row(t, "hook:route", "closed: drift key absent")
         write_json(p, t); closed.append(t)
     return closed
-
-def flags(a, k):
-    """All values of a repeated flag, e.g. --evidence PATH."""
-    out, i = [], 0
-    while i < len(a):
-        if a[i] == k and i + 1 < len(a): out.append(a[i + 1]); i += 2
-        else: i += 1
-    return out
 
 def workspace_blocks(ws, closing=None):
     """Block-tier findings of a full check (after waive). Detect only; does not autofix or write tickets."""
@@ -460,21 +484,39 @@ def acceptance_of(t):
     acc = (t.get("contract") or {}).get("acceptance")
     return acc if isinstance(acc, dict) and acc.get("required") else None
 
-def acceptance_paths(ws, t, offered):
-    """Return (ok, found, missing) for a required-acceptance ticket. declared evidence paths must all exist; otherwise at least one existing artifact or --evidence path."""
-    acc = acceptance_of(t) or {}
+def exists_in(ws, x):
+    """True if x is an existing path inside the workspace."""
+    try: (ws / slash(x)).resolve().relative_to(Path(ws).resolve())
+    except (ValueError, OSError): return False
+    return wsp(ws, x).exists()
+
+def acceptance_check(ws, t, offered):
+    """-> (problems, recorded). problems = [(error, fix)]. Evidence declared at open must all exist (no --evidence needed); --evidence adds items and each must exist; if nothing was declared at least one existing path (--evidence or artifacts[].path) is required."""
+    acc = acceptance_of(t)
+    if not acc: return [], []
     declared = [slash(x) for x in (acc.get("evidence") or []) if isinstance(x, str)]
     arts = [slash(a.get("path") or a.get("pointer")) for a in (t.get("artifacts") or []) if a.get("path") or a.get("pointer")]
     offered = [slash(x) for x in offered]
-    found = [x for x in declared + arts + offered if x and wsp(ws, x).exists()]
-    # unique, stable
-    seen, uniq = set(), []
-    for x in found:
-        if x not in seen: seen.add(x); uniq.append(x)
-    if declared:
-        missing = [x for x in declared if not wsp(ws, x).exists()]
-        return (not missing, uniq, missing)
-    return (bool(uniq), uniq, [])
+    probs = []
+    miss_d = [x for x in declared if not exists_in(ws, x)]
+    miss_o = [x for x in offered if not exists_in(ws, x)]
+    if miss_d: probs.append(("acceptance evidence declared at open is missing in the workspace: %s" % miss_d, "create these files (or correct the paths in the ticket's contract), then rerun close; declared evidence needs no --evidence flag"))
+    if miss_o: probs.append(("--evidence path(s) not found inside the workspace: %s" % miss_o, "pass paths of files that exist under the workspace folder"))
+    have = [x for x in declared + arts + offered if exists_in(ws, x)]
+    uniq = list(dict.fromkeys(have))
+    if not declared and not uniq and not miss_o: probs.append(("this ticket requires acceptance evidence and none was given", "python hook close WORKSPACE TICKET --evidence PATH   (PATH = an existing file in the workspace; or add artifacts[].path)"))
+    return probs, uniq
+
+def close_problems(ws, t, tid, offered):
+    """Everything that refuses a close to done, all at once: [(error, fix)]."""
+    pol = policy(ws); probs = []
+    if t.get("drift") and present(ws, t["drift"]["key"]):
+        probs.append(("hub acceptance failed: drift key %s is still present" % t["drift"]["key"], (t["drift"].get("hint") or "fix the cause named in the ticket") + "; then rerun: python hook check WORKSPACE"))
+    for d in workspace_blocks(ws, tid):
+        fix = "set CORE_PATH to the folder that contains the `harness` package, or pass --core PATH" if d["type"] == "core_missing" else (hint(d, pol) or "python hook check WORKSPACE, then fix the [block] items")
+        probs.append(("block-tier drift %s on %s%s" % (d["type"], d["target"], (": " + d["detail"]) if d.get("detail") else ""), fix))
+    ap, _ = acceptance_check(ws, t, offered); probs += ap
+    return probs
 
 def find_ticket(ws, tid):
     for folder in ("tickets", "hub"):
@@ -503,28 +545,28 @@ def human(ws, D, pol, fixed, waived, hubs, rc, closed=None):
     out += ["  [waived] " + w for w in waived]
     if rc == 4: out.append("next: have your harness dispatch the open hub tickets (python hook status %s); each closes when this check no longer reports its drift." % ws)
     if rc == 2: out.append("next: fix the [block] items above, then rerun: python hook check %s" % ws)
-    print("\n".join(out), file=sys.stderr)
+    err("\n".join(out))
 
-def check(ws, a):
+def check(ws, ns):
     pol = policy(ws)
     if not (ws / "host-index.json").exists() and not (ws / "packs").exists():
-        print("no workspace here: %s has no host-index.json or packs/.\nFix: python hook init %s" % (ws, ws), file=sys.stderr); return 3
+        return fail(3, "no workspace here: %s has no host-index.json or packs/.\nFix: python hook init %s" % (ws, q(ws)))
     D, packs, reg, idx = detect(ws)
     waive = set(pol.get("waive") or []); waived = sorted(key_of(d) for d in D if key_of(d) in waive); D = [d for d in D if key_of(d) not in waive]
-    closing = a[a.index("--close") + 1] if "--close" in a else None
+    closing = ns.close
     fixed = []
-    if "--no-fix" not in a and any(tier(d, pol) == "autofix" or d["type"] == "dangling_registration" for d in D):
+    if not ns.no_fix and any(tier(d, pol) == "autofix" or d["type"] == "dangling_registration" for d in D):
         fixed = apply_fixes(ws, D, packs, idx)
         if fixed:
             D, packs, reg, idx = detect(ws); D = [d for d in D if key_of(d) not in waive]
     T, pkfn = tickets(ws, D, packs, reg, closing)
     routed = []
     closed = []
-    if "--no-append" not in a:
+    if not ns.no_append:
         routed = route_hub(ws, D, pol, idx)
         closed = settle_hub(ws, D)
         for tid, (tp, t) in T.items():
-            if t.get("drift") or t.get("zone") == "hub" or not isinstance(t.get("log"), list) or not chain_ok(t["log"]): continue
+            if t.get("drift") or t.get("zone") == "hub" or not isinstance(t.get("log"), list) or log_problem(t): continue
             ev = [d for d in D if d.get("target") in (t.get("id"), pkfn(t) if t.get("contract") else "") and tier(d, pol) == "block"]
             if ev and (not t["log"] or t["log"][-1].get("evidence") != ev): add_row(t, "hook:drift", "block-level drift detected", evidence=ev); write_json(tp, t)
     if closing and closing in T and not T[closing][1].get("drift"):
@@ -532,7 +574,7 @@ def check(ws, a):
     else: pool = D
     worst = {tier(d, pol) for d in pool}
     rc = 2 if "block" in worst else 4 if "route" in worst else 0
-    print(json.dumps({"product": PRODUCT["NAME"], "drift": [{**d, "severity": tier(d, pol)} for d in D], "fixed": fixed, "waived": waived,
+    print(json.dumps({"ok": rc == 0, "rc": rc, "product": PRODUCT["NAME"], "drift": [{**d, "severity": tier(d, pol)} for d in D], "fixed": fixed, "waived": waived,
                       "hub": [{"id": t["id"], "key": t["drift"]["key"], "zone": t["zone"]} for t in routed],
                       "closed": [{"id": t["id"], "key": t["drift"]["key"]} for t in closed]}, ensure_ascii=True))
     human(ws, D, pol, fixed, waived, routed, rc, closed)
@@ -542,45 +584,63 @@ def present(ws, key):
     pol = policy(ws); D, _, _, _ = detect(ws); waive = set(pol.get("waive") or [])
     return any(key_of(d) == key and key not in waive for d in D)
 
-def append(ws, a):
-    opt = lambda k: a[a.index(k) + 1] if k in a else None
-    tid = a[0] if a and not a[0].startswith("--") else None
-    if not tid: print("usage: python hook append WORKSPACE TICKET [--by X] [--status S] [--note T] [--handoff-to Y] [--evidence PATH]", file=sys.stderr); return 3
+def append(ws, ns):
+    tid = ns.ticket
     tp = find_ticket(ws, tid)
-    if not tp: print("no ticket %r. Known: %s\nFix: python hook status %s" % (tid, ", ".join(known_ids(ws)) or "(none)", ws), file=sys.stderr); return 3
-    t = read_json(tp); by = opt("--by") or identity(ws); status, note = opt("--status") or t["status"], opt("--note") or ""
-    if not by: print("who is writing? Fix: pass --by NAME (or run init so host-index.json has writer_id).", file=sys.stderr); return 3
-    if status not in ("open", "in_progress", "done", "cancelled"): print("bad status %r. Use one of: open, in_progress, done, cancelled." % status, file=sys.stderr); return 3
+    if not tp: return fail(3, "no ticket %r. Known: %s\nFix: python hook status %s" % (tid, ", ".join(known_ids(ws)) or "(none)", q(ws)))
+    t = read_json(tp); by = ns.by or identity(ws); status, note = ns.status or t["status"], ns.note or ""
+    if not by: return fail(3, "who is writing?\nFix: pass --by NAME (default is host-index.json writer_id; run init --agent NAME to set it).")
+    if status not in ("open", "in_progress", "done", "cancelled"): return fail(3, "bad status %r.\nFix: use one of: open, in_progress, done, cancelled." % status)
     if by not in (t["agent"], t.get("owner")):
-        if str(t["agent"]).startswith("hook:"):
-            print("refused: %s is held by the hook; claim it first.\nFix: python hook claim %s %s --by %s" % (tid, ws, tid, by), file=sys.stderr); return 2
-        print("refused: %r is not the writer of %s (agent is %r).\nFix: have %r append, or take it over: python hook claim %s %s --by %s" % (by, tid, t["agent"], t["agent"], ws, tid, by), file=sys.stderr); return 2
-    if not chain_ok(t.get("log") or []): print("refused: the log hash chain of %s is broken.\nFix: restore the ticket from a copy; never edit log rows." % tid, file=sys.stderr); return 2
+        cur = t["agent"]; take = "python hook claim %s %s --by %s" % (q(ws), tid, by)
+        if str(cur).startswith("hook:"):
+            return fail(2, "refused: %s is held by the hook, not by %r.\nFix: take it over (logged as a takeover): %s" % (tid, by, take))
+        return fail(2, "refused: %r is not the writer of %s (the current writer is %r).\nFix: 1) ask %r to hand it off: python hook append %s %s --by %s --handoff-to %s --note \"handing over\"; 2) if %r is unavailable, take it over (logged as a takeover): %s" % (by, tid, cur, cur, q(ws), tid, cur, by, cur, take))
+    lp = log_problem(t)
+    if lp and status != "done": return fail(2, "refused: the log of %s is tampered (%s).\nFix: restore the ticket from a copy; never edit log rows or top-level status by hand." % (tid, lp))
+    recorded = None
     if status == "done":
-        if t.get("drift") and present(ws, t["drift"]["key"]):
-            print("refused: acceptance failed, drift key %s is still present.\nFix: %s\nThen rerun: python hook check %s" % (t["drift"]["key"], t["drift"].get("hint") or "see the ticket evidence", ws), file=sys.stderr); return 2
-        bl = workspace_blocks(ws, tid)
-        if bl:
-            kinds = [d["type"] for d in bl]
-            hint = "python hook check %s" % ws
-            if any(d["type"] == "core_missing" for d in bl):
-                hint = "set CORE_PATH to the folder that contains the `harness` package, or pass --core PATH, then: python hook check %s" % ws
-            print("refused: close to done is blocked while check would exit 2 (%s).\nFix: %s" % (kinds, hint), file=sys.stderr); return 2
-        if acceptance_of(t):
-            ok_acc, found, missing = acceptance_paths(ws, t, flags(a, "--evidence"))
-            if not ok_acc:
-                need = ("these evidence paths must exist in the workspace: %s" % missing) if missing else "pass --evidence PATH (a file in the workspace) or add an artifacts[].path that exists"
-                print("refused: this ticket requires acceptance evidence; %s.\nFix: python hook close %s %s --evidence PATH" % (need, ws, tid), file=sys.stderr); return 2
-    t["status"] = status; to = opt("--handoff-to")
+        probs = close_problems(ws, t, tid, ns.evidence)
+        if probs:
+            n = len(probs)
+            text = "refused: %s cannot be closed to done (%d reason%s):\n" % (tid, n, "" if n == 1 else "s") + "\n".join("  %d. %s\n     Fix: %s" % (i + 1, e, f) for i, (e, f) in enumerate(probs))
+            text = cmdsub(text).replace("WORKSPACE", q(ws)).replace("TICKET", tid)
+            obj = {"ok": False, "rc": 2, "error": "cannot close %s to done" % tid, "reasons": [{"error": cmdsub(e).replace("WORKSPACE", q(ws)).replace("TICKET", tid), "fix": cmdsub(f).replace("WORKSPACE", q(ws)).replace("TICKET", tid)} for e, f in probs]}
+            obj["fix"] = "; ".join(r["fix"] for r in obj["reasons"])
+            print(json.dumps(obj, ensure_ascii=True)); print(text, file=sys.stderr); return 2
+        if acceptance_of(t): recorded = acceptance_check(ws, t, ns.evidence)[1]
+    t["status"] = status; to = ns.handoff_to
     extra = {}
     if to: extra["handoff_to"] = to
-    if status == "done" and acceptance_of(t):
-        _, found, _ = acceptance_paths(ws, t, flags(a, "--evidence")); extra["evidence"] = found
+    if recorded is not None: extra["evidence"] = recorded
     add_row(t, by, note, **extra)
     if to: t["agent"] = to
-    out = {"id": tid, "status": status, "agent": t["agent"]}
-    if extra.get("evidence") is not None: out["evidence"] = extra["evidence"]
-    write_json(tp, t); print(json.dumps(out)); print("%s -> %s (agent %s)" % (tid, status, t["agent"]), file=sys.stderr); return 0
+    out = {"ok": True, "id": tid, "status": status, "agent": t["agent"]}
+    if recorded is not None: out["evidence"] = recorded
+    write_json(tp, t); print(json.dumps(out)); err("%s -> %s (agent %s)" % (tid, status, t["agent"])); return 0
+
+SPEC = {  # command: (positionals, [(flag, kind)])  kind: bool | multi | value
+    "init": (["ws"], [("--owner", "v"), ("--agent", "v")]),
+    "install": (["ws", "pack"], []),
+    "open": (["ws"], [("--capability", "v"), ("--pack", "v"), ("--version", "v"), ("--agent", "v"), ("--id", "v"), ("--acceptance", "bool"), ("--evidence", "multi")]),
+    "check": (["ws"], [("--close", "v"), ("--no-fix", "bool"), ("--no-append", "bool")]),
+    "claim": (["ws", "ticket"], [("--by", "v")]),
+    "close": (["ws", "ticket"], [("--by", "v"), ("--note", "v"), ("--evidence", "multi")]),
+    "append": (["ws", "ticket"], [("--by", "v"), ("--status", "v"), ("--note", "v"), ("--handoff-to", "v"), ("--evidence", "multi")]),
+    "status": (["ws"], []),
+}
+class _Parser(argparse.ArgumentParser):
+    def error(self, message): raise ValueError(message)
+
+def parse(cmd, a):
+    pos, opts = SPEC[cmd]
+    p = _Parser(prog="hook " + cmd, add_help=False, allow_abbrev=False)
+    for n in pos: p.add_argument(n)
+    for flag, kind in opts:
+        if kind == "bool": p.add_argument(flag, action="store_true")
+        elif kind == "multi": p.add_argument(flag, action="append", default=[])
+        else: p.add_argument(flag)
+    return p.parse_known_args(a)
 
 def main(argv):
     global VIA
@@ -588,14 +648,30 @@ def main(argv):
         argv = list(argv)
         if "--subprocess" in argv: VIA = "subprocess"; argv.remove("--subprocess")
         if "--core" in argv:
-            i = argv.index("--core"); set_core(argv[i + 1]); del argv[i:i + 2]
+            i = argv.index("--core")
+            if i + 1 >= len(argv): return fail(3, "--core needs a folder.\nFix: --core /path/that/contains/harness")
+            set_core(argv[i + 1]); del argv[i:i + 2]
         elif os.environ.get("CORE_PATH"): set_core(os.environ["CORE_PATH"])
-        if len(argv) >= 2 and argv[0] == "check": return check(Path(argv[1]).resolve(), argv[2:])
-        if len(argv) >= 2 and argv[0] == "append": return append(Path(argv[1]).resolve(), argv[2:])
-        if argv and argv[0] in ("init", "install", "open", "claim", "close", "status"):
-            import workspace; return workspace.run(sys.modules[__name__], argv)
+        cmd = argv[0] if argv else None
+        if cmd not in SPEC:
+            import workspace
+            return fail(3, ("unknown command %r.\n" % cmd if cmd else "no command given.\n") + "Fix: use one of: " + ", ".join(SPEC) + "\n\n" + workspace.HELP)
+        try: ns, extra = parse(cmd, argv[1:])
+        except ValueError as x:
+            return fail(3, "python hook %s: %s.\nFix: run `python hook` with no arguments for the usage of every command." % (cmd, x))
+        if extra:
+            if cmd == "close" and any(e.startswith("--status") for e in extra):
+                return fail(3, "close has no --status option (close always means done).\nFix: to abandon a ticket use: python hook append WORKSPACE TICKET --status cancelled --note \"why\"")
+            return fail(3, "unknown option(s) %s for `%s`.\nFix: run `python hook` with no arguments for the options of every command." % (" ".join(extra), cmd))
+        ws = Path(ns.ws).resolve()
+        if cmd == "check": return check(ws, ns)
+        if cmd in ("append",): return append(ws, ns)
+        import workspace
+        if cmd == "close":
+            ns.status, ns.handoff_to = "done", None; ns.note = ns.note or "closed"
+            return append(ws, ns)
+        return getattr(workspace, {"open": "open_ticket"}.get(cmd, cmd))(sys.modules[__name__], ws, ns)
     except Exception as x:
-        print("tool error: %r" % x, file=sys.stderr); return 3
-    print(USAGE, file=sys.stderr); return 3
+        return fail(3, "tool error: %r\nFix: run `python hook check WORKSPACE` and fix reported problems; if a JSON file is corrupt, restore it from a copy." % x)
 
 if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

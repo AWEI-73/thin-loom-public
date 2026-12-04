@@ -31,7 +31,7 @@ def rewrite_ticket(r, **kw): wjson(r / "tickets/t-0001.json", ticket(**kw))
 def tamper(r): edit(r / "tickets/t-0001.json", lambda t: t["log"][0].update({"note": "EDITED"}))
 def bom(p): p.write_bytes(b"\xef\xbb\xbf" + p.read_bytes())
 def hand(r):
-    t = rjson(r / "tickets/t-0001.json"); t["log"].append({"by": "agent-b", "status": "in_progress", "note": "sneaked in", "prev": t["log"][-1]["hash"]}); t["log"][-1]["hash"] = H.h(t["log"][-1]); wjson(r / "tickets/t-0001.json", t)
+    t = rjson(r / "tickets/t-0001.json"); t["log"].append({"by": "agent-b", "status": "in_progress", "note": "sneaked in", "prev": t["log"][-1]["hash"]}); t["log"][-1]["hash"] = H.h(t["log"][-1]); t["head"] = {"hash": t["log"][-1]["hash"], "n": len(t["log"])}; wjson(r / "tickets/t-0001.json", t)
 def topo(r): pack(r, "demo", "1.1.0", "# v1.1 without domain nodes\n")
 def edge(r):
     (r / D / "SKILL.md").write_text("# demo\nuses packs/spare\n"); spare(r, "spare"); (r / "packs/spare/1.0.0/SKILL.md").write_text("# spare\nuses packs/demo\n")

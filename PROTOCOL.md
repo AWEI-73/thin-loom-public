@@ -1,4 +1,4 @@
-# 協定 v0.8.2（獨立版）
+# 協定 v0.8.3（獨立版）
 
 > 產品名稱只存在 `product.json` 的 `NAME`，文件內以「本產品」稱之，改名不需動本文。
 > 本協定只依賴 Core 的**公開 API**（套件 `harness`，版本 `>=0.3.5,<0.4.0`，見 `product.json`），不引用任何外部 repo 的內部路徑。出處在附錄 A。
@@ -15,7 +15,8 @@
 |---|---|
 | Python 3.10+ 標準庫 | 一支腳本：`python hook …` |
 | 讀寫工作區內的本機檔案 | 工作區 = 含 `host-index.json`、`packs/`、`tickets/`、`hub/` 的目錄 |
-| 讀結束碼與 JSON stdout | 輸出為 ASCII 安全的 JSON（`ensure_ascii`） |
+| 讀結束碼與 JSON stdout | 每個指令在 stdout 印**一個** ASCII 安全的 JSON 物件（`ensure_ascii`）；錯誤為 `{"ok": false, "rc", "error", "fix"}`，stderr 為同內容的人讀文字（含 `Fix:`，指令用你實際呼叫的路徑） |
+| Core（`harness`） | **只有**安裝的包含 Core domain（`domain/` 內有 `manifest.json`、`nodes.json` 或 `capabilities.json`）時才需要；純做法包不需要 |
 
 以下都是**可選外掛**，不進核心：Drive 連接器的檔案級複製、agent 的排程／routines、網路、`jsonschema`（僅測試用）、以子行程呼叫 Core（預設改為行程內 import）。
 
@@ -66,28 +67,30 @@
 - 續寫：不改已安裝版本；新內容發新版本目錄並存；工單只追加。
 - 跨區連結只有：工單 → 契約（`packId`＋`version`＋`capability_id`，可選 `acceptance`）、工單 → 產物、hub 工單 → drift key。
 
-**`done` 的含義：** 預設只表示流程關單，不表示工作已驗過。只有契約帶 `acceptance: {required: true, evidence?: [路徑…]}` 的工人單（`open … --acceptance [--evidence PATH]`），關成 `done` 時必須有對應且存在於工作區的證據（`--evidence PATH`、或契約列出的路徑、或 `artifacts[].path`）；通過時寫入該列 log 的 `evidence`。未標的單行為不變，不另加審查。
+**`done` 的含義：** 預設只表示「關單時 check 沒有 block 層 drift」，不表示工作已驗過。只有契約帶 `acceptance: {required: true, evidence?: [路徑…]}` 的工人單（`open … --acceptance [--evidence PATH …]`）才要驗收，規則只有一套：**證據在 open 時宣告**，關單時每個宣告的路徑都必須存在於工作區，不需再傳 `--evidence`；若 open 時沒宣告，關單必須傳至少一個 `--evidence PATH`（或已有存在的 `artifacts[].path`）；關單時多傳的每個 `--evidence` 路徑也都必須存在。證據路徑必須在工作區內。通過時寫入該列 log 的 `evidence`。未標的單行為不變，不另加審查。
 
 ## 3. 註冊與技能包
 
 技能包就是 package，註冊就是安裝（`python hook install W PACK` 一行完成）：`pack.json` 是清單，`host-index.json` 是安裝紀錄。install＝登錄、remove＝取消登錄、新版並存。**不做包對包依賴宣告。** 未登錄的包不能當契約、不開工單。目錄形狀：`packs/<packId>/<version>/{pack.json, 說明檔[, domain/]}`。
 
-兩種包：**Core 包**（有 `domain/`）登錄 `domain` = `packs/<id>/<ver>/domain`，每個 capability 一筆；**純做法包**（無 `domain/`，例如只有 `profile.md`）登錄 `{"domain":"packs/<id>/<ver>","capability_id":"<packId>","kind":"method"}`，只做檔案層檢查（不呼叫 Core）。金鑰＝`capability_id`；同一 `capability_id` 的另一版本用 `<id>@<version>`。重複＝相同 `capability_id` 且解析後路徑相同（autofix 刪除，保留第一筆）。
+兩種包（版面見 `PACKS.md`）：**Core 包**（有 `domain/`）登錄 `domain` = `packs/<id>/<ver>/domain`，每個 capability 一筆；**純做法包**（無 `domain/`，例如只有 `profile.md`）登錄 `{"domain":"packs/<id>/<ver>","capability_id":"<packId>","kind":"method"}`，只做檔案層檢查（不呼叫 Core）。`check` **只在**有任何已安裝的包含 Core domain（`domain/` 內有 `manifest.json`、`nodes.json` 或 `capabilities.json`）時才要求 Core（缺少 → `core_missing`）；工作區只有純做法包時，沒有 Core 也能 check、關單、驗收。金鑰＝`capability_id`；同一 `capability_id` 的另一版本用 `<id>@<version>`。重複＝相同 `capability_id` 且解析後路徑相同（autofix 刪除，保留第一筆）。
 
 **一致性：** 包根目錄 `capability.json` 與 Core catalog 比對，只比對能對上的欄位：出現的 `cap.*` 引用必須存在於 catalog；純做法包的 `id` 必須等於登錄的 `capability_id`。不一致 → route（`capability_mismatch`）。其他欄位（`entryRoutes`、`operations` 等）詞彙不同，不比對。清單 `pack.json.files` 列出但不存在 → route（`pack_file_missing`）。
 
 ## 4. 設定接口（只鎖跨區欄位）
 
-一個檔 `host-index.json`，固定：`owner`、`writer_id`、`capabilities.*.domain`、`capabilities.*.capability_id`。路徑以 `/` 書寫，hook 也接受 `\` 並正規化。其餘欄位區內自定。定位 Core 只用 `CORE_PATH` 或 `--core`。對照表預設在產品根目錄的 `policy.json`，工作區可用自己的 `policy.json` 覆寫（區內自由）。
+一個檔 `host-index.json`，固定：`owner`、`writer_id`、`capabilities.*.domain`、`capabilities.*.capability_id`。`owner` 是人；`writer_id` 是此工作區的**預設 agent 名**（`init --agent` 設定；`--by` 省略時用它，`open` 的 `agent` 預設也用它）。`ticket.agent` 才是「某張單目前由誰持有」，兩者不是重複參數。路徑以 `/` 書寫，hook 也接受 `\` 並正規化。其餘欄位區內自定。定位 Core 只用 `CORE_PATH` 或 `--core`。對照表預設在產品根目錄的 `policy.json`，工作區可用自己的 `policy.json` 覆寫（區內自由）。
 
 ## 5. 工單（ticket）
 
 工人單：`tickets/<id>.json`。hub 單：`hub/<id>.json`。同一份 schema；工人單必有 `contract`，hub 單必有 `drift`。
 
-必填：`id`、`status`（`open|in_progress|done|cancelled`）、`zone`、`owner`、`agent`、`log`。`log` **只追加**，每列含 `prev`＋`hash`。
+必填：`id`、`status`（`open|in_progress|done|cancelled`）、`zone`、`owner`、`agent`、`log`。`log` **只追加**，每列含 `prev`＋`hash`；頂層另存 `head: {hash, n}`（最後一列的雜湊與列數，每次追加時更新）。
+**`zone` 的值：** `worker`（`open` 開的工人單）、`hub`（hook 轉出、等 harness 派工）、`owner`（同一個 drift key 關兩次又出現，交給人）。
 
-**單一寫入者：** 只有 `ticket.agent` 可寫（`owner` 與 `hook:*` 可開單或交接）。換手**先**追加一列 `handoff_to`，**再**改頂層 `agent`。
-**關閉工人單：** `close`／`append --status done` 會跑與 `check` 相同的偵測（不做 autofix、不開單）。只要有任何 **block** 層 drift（含 `core_missing`），不得改 `done`，回傳碼 2，並指出 `Fix:`。route 層不擋工人單關單。要放棄工作，用 `cancelled`（即使 check 會擋也可以）。沒有覆寫旗標。
+**單一寫入者：** 只有 `ticket.agent` 可寫（`owner` 與 `hook:*` 可開單或交接）。換手有兩條路，都留 log：① **交接**：持有者追加一列 `handoff_to`，再改頂層 `agent`；② **接管**（`claim`）：持有者不在時，任何人可明確接管，hook 追加一列 `takeover from <原持有者>`（`by` 為 `hook:takeover`，帶 `handoff_to` 與 `takeover`），再改頂層 `agent`；`zone=owner` 的單只有 `owner` 能 claim。寫錯人的 `Fix:` 先建議請原持有者交接，其次才是接管。
+**防竄改範圍：** `check` 驗 ① 雜湊鏈、② `head` 與實際 log 的雜湊／列數（抓出被刪的最後一列）、③ 頂層 `status` 等於最後一列的 `status`、④ 頂層 `agent` 等於 log 推得的持有者。它能抓**意外修改與漂移**；若有人把 log、`head`、`status`、`agent` 一致地改掉，抓不到（不是防惡意）。沒有 `head` 的舊單（0.8.2 以前）略過 ②，下一次追加後補上。
+**關閉工人單：** `close`／`append --status done` 會跑與 `check` 相同的偵測（不做 autofix、不開單），並**一次列出所有拒絕原因**（block 層 drift、缺少的驗收證據、hub 單的 drift key 仍在），每條附 `Fix:`，回傳碼 2。route 層不擋工人單關單。要放棄工作，用 `append --status cancelled`（即使 check 會擋、也不需證據）；`close` 沒有 `--status`。沒有覆寫旗標。
 **關閉 hub 單：** 驗收條件為「再跑 hook，這個 drift key 不在」。未通過不得關單。下一次 `check`（非 `--no-append`）若該 key 已不在，hook 會自動把還開著的對應 hub 單改為 `done`（寫一列 `hook:route`）。
 **第二階段（暫緩）：** 若出現繞過或多人同時寫，再把工單改成 Core 的 append-only 角色（經 `Harness.write`）。
 

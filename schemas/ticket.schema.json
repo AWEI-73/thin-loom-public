@@ -52,6 +52,11 @@
       },
       "additionalProperties": true
     },
+    "head": {
+      "type": "object",
+      "properties": { "hash": { "type": "string" }, "n": { "type": "integer" } },
+      "additionalProperties": false
+    },
     "artifacts": {
       "type": "array",
       "items": { "type": "object", "properties": { "role": { "type": "string" }, "sha256": { "type": "string" } }, "additionalProperties": true }
